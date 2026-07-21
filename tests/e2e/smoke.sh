@@ -65,6 +65,27 @@ for cand in \
 done
 [ -n "$DRIVER" ] || skip "omb_smoke_driver not built (cmake --build <dir> --target omb_smoke_driver, or set BUILD_DIR)"
 
+# --- ports must be free, or the failure is unreadable ------------------------
+# src/index.ts binds udp/10023 for the X32 shim as well as the OMB port. If
+# either is taken the bridge exits with EADDRINUSE during startup and the only
+# symptom is "bridge exited during startup", which sends you looking in the
+# wrong place. Check first and say exactly what is in the way.
+port_busy() { lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
+udp_busy()  { lsof -nP -iUDP:"$1" >/dev/null 2>&1; }
+
+if port_busy "$OMB_PORT"; then
+  echo "FAIL: tcp/$OMB_PORT is already in use - a bridge is probably still running."
+  lsof -nP -iTCP:"$OMB_PORT" -sTCP:LISTEN | tail -n +2
+  echo "      kill it, or run with OMB_PORT=<other>"
+  exit 1
+fi
+if udp_busy 10023; then
+  echo "FAIL: udp/10023 (the X32 shim's port, which src/index.ts also binds) is in use."
+  lsof -nP -iUDP:10023 | tail -n +2
+  echo "      kill the running bridge before re-running this script"
+  exit 1
+fi
+
 TMP="$(mktemp -d)"
 MOCK_LOG="$TMP/mock.log"
 BRIDGE_LOG="$TMP/bridge.log"
@@ -72,9 +93,26 @@ DRIVER_LOG="$TMP/driver.log"
 MOCK_PID=""
 BRIDGE_PID=""
 
+# Kill a process AND its children. `npx`/`npm exec` spawns the real node
+# process as a child, so killing the recorded PID alone leaves a bridge running
+# that still holds udp/10023 and the OMB port -- which then makes the NEXT run
+# of this script die with EADDRINUSE. That is not hypothetical: it is exactly
+# how this script failed on its second run, and the leak was in the cleanup,
+# not in the bridge.
+kill_tree() {
+  local pid="$1"
+  [ -n "$pid" ] || return 0
+  pkill -TERM -P "$pid" 2>/dev/null
+  kill -TERM "$pid" 2>/dev/null
+}
+
 cleanup() {
-  [ -n "$BRIDGE_PID" ] && kill "$BRIDGE_PID" 2>/dev/null
-  [ -n "$MOCK_PID" ] && kill "$MOCK_PID" 2>/dev/null
+  kill_tree "$BRIDGE_PID"
+  kill_tree "$MOCK_PID"
+  # Give them a moment to release their sockets, then insist.
+  sleep 0.5
+  pkill -KILL -P "$BRIDGE_PID" 2>/dev/null
+  kill -KILL "$BRIDGE_PID" 2>/dev/null
   wait 2>/dev/null
   if [ "${KEEP_LOGS:-0}" = "1" ] || [ "${FAILED:-0}" = "1" ]; then
     echo "logs kept in $TMP"
