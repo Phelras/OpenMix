@@ -113,6 +113,11 @@ class BridgeSession : public QObject {
     bool m_consoleUp = false;
     bool m_helloSent = false;
     QString m_lastError;
+    // Set by whoever initiates a teardown so onDisconnected() can report WHY,
+    // rather than the generic "socket closed" it would otherwise fall back to.
+    QString m_lossReason;
+    // onDisconnected() runs at most once per connection - see its comment.
+    bool m_disconnectHandled = true;
     int m_nextId = 1;
 
     QTimer m_pingTimer;

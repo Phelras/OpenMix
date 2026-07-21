@@ -99,6 +99,8 @@ void BridgeSession::resetSessionState() {
 }
 
 void BridgeSession::onConnected() {
+    m_disconnectHandled = false;
+    m_lossReason.clear();
     m_reconnectDelayMs = 1000;
     sendHello();
     noteTraffic();
@@ -118,13 +120,38 @@ void BridgeSession::sendHello() {
 }
 
 void BridgeSession::onDisconnected() {
+    // EXACTLY ONCE PER CONNECTION. Both QTcpSocket::abort() and
+    // disconnectFromHost() can emit disconnected() synchronously, and the dead
+    // timer and failFatal() also call this explicitly as a fallback for the
+    // case where the socket was already unconnected and emits nothing.
+    //
+    // What the double-entry cost, before m_lossReason moved the emission here:
+    // the driver saw sessionLost -> connectionLost TWICE per drop. That is what
+    // silence_raisesConnectionLost pins with QCOMPARE(count, 1), and reverting
+    // the m_lossReason change reproduces it (verified: Actual 2, Expected 1).
+    //
+    // This flag is defence in depth BEYOND that, and no test currently fails
+    // without it: resetSessionState() clears m_helloComplete, so a second pass
+    // already skips the sessionLost emission on its own. What the flag still
+    // prevents is the second consoleStateChanged(false) and - once reconnect is
+    // enabled - a second armed reconnect with a doubled backoff. Said plainly
+    // because a guard nobody has watched fail is a guard nobody should trust.
+    if (m_disconnectHandled)
+        return;
+    m_disconnectHandled = true;
+
     m_pingTimer.stop();
     m_deadTimer.stop();
     const bool wasUp = m_helloComplete;
+    // Whoever initiated the teardown left the useful reason here; "socket
+    // closed" is only the fallback for a drop we did not initiate.
+    const QString reason =
+        m_lossReason.isEmpty() ? QStringLiteral("socket closed") : m_lossReason;
+    m_lossReason.clear();
     resetSessionState();
     emit consoleStateChanged(false);
     if (wasUp)
-        emit sessionLost(QStringLiteral("socket closed"));
+        emit sessionLost(reason);
     if (m_reconnectEnabled) {
         m_reconnectTimer.start(m_reconnectDelayMs);
         // Exponential, capped by the schema's constant.
@@ -154,8 +181,11 @@ void BridgeSession::onDeadTimer() {
     // where only one side was ever watched and both could believe they were
     // fine while one was already gone.
     m_lastError = QStringLiteral("no traffic from bridge for %1 ms").arg(m_deadAfterMs);
-    emit sessionLost(m_lastError);
+    m_lossReason = m_lastError;
     m_socket.abort();
+    // Fallback: abort() normally emits disconnected() synchronously, but emits
+    // nothing if the socket was already unconnected. onDisconnected() is
+    // guarded, so calling it here cannot double-report.
     onDisconnected();
 }
 
@@ -204,8 +234,9 @@ void BridgeSession::failFatal(const char* code, const QString& detail) {
     sendFrame(QString::fromLatin1(omb::kOpError), fields);
     m_socket.flush();
 
-    emit sessionLost(m_lastError);
+    m_lossReason = m_lastError;
     m_socket.disconnectFromHost();
+    onDisconnected(); // guarded; covers a socket that closed without a signal
 }
 
 void BridgeSession::handleFrame(const QJsonObject& frame) {
@@ -231,8 +262,9 @@ void BridgeSession::handleFrame(const QJsonObject& frame) {
                               .arg(OMB_PROTO_MAJOR);
             qWarning("OMB: %s", qPrintable(m_lastError));
             emit versionMismatch(theirMajor, OMB_PROTO_MAJOR);
-            emit sessionLost(m_lastError);
+            m_lossReason = m_lastError;
             m_socket.disconnectFromHost();
+            onDisconnected();
             return;
         }
         m_helloComplete = true;
@@ -265,8 +297,9 @@ void BridgeSession::handleFrame(const QJsonObject& frame) {
         qWarning("OMB error from bridge: %s", qPrintable(m_lastError));
         if (code == QLatin1String(omb::kErrVersion)) {
             emit versionMismatch(-1, OMB_PROTO_MAJOR);
-            emit sessionLost(m_lastError);
+            m_lossReason = m_lastError;
             m_socket.disconnectFromHost();
+            onDisconnected();
             return;
         }
     }

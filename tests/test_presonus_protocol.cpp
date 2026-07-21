@@ -156,6 +156,18 @@ class TestPresonusProtocol : public QObject {
     // forProtocolId(), or vice versa -- the connection panel builds its list
     // from one and looks up by the other, so a mismatch means an entry that
     // cannot be selected.
+    //
+    // SCOPE, STATED HONESTLY: this verifies the DATA the combo is built from,
+    // not the rendered combo. populateProtocolCombo() also iterates a
+    // hard-coded `const Manufacturer order[]`, and a manufacturer missing from
+    // that array is dropped however complete its capabilities are (that is a
+    // real trap -- DRIVER_SPEC claimed PreSonus would appear automatically and
+    // it does not). Constructing a ConnectionPanel here would pull in
+    // Application, Show and the discovery service, and re-implementing its
+    // loop in the test would only test the copy. So: selectability is verified
+    // by construction -- order[] contains PreSonus AND forManufacturer returns
+    // a non-empty list -- and by looking at the built app, NOT by a test
+    // reading a rendered combo. Do not later assume this slot saw the UI.
     void registration_roundTrips() {
         const QVector<MixerCapabilities> all = MixerCapabilities::allSupported();
         bool found = false;
@@ -293,6 +305,16 @@ class TestPresonusProtocol : public QObject {
         // (It only ever replies to hello, so this needs no extra plumbing.)
         QTRY_VERIFY_WITH_TIMEOUT(lostSpy.count() > 0, 3000);
         QVERIFY(!driver.isConnected());
+
+        // EXACTLY ONCE. This assertion was `> 0` and could not see that the
+        // drop was being reported TWICE: abort() emits disconnected()
+        // synchronously, and onDeadTimer() also called onDisconnected() by
+        // hand, so the core would have seen two connectionLost signals per
+        // drop -- and, once reconnect is enabled, two reconnects armed. Let
+        // the loop settle first, so this pins the total rather than racing a
+        // second emission that has not arrived yet.
+        QTest::qWait(200);
+        QCOMPARE(lostSpy.count(), 1);
     }
 
     // WOULD FAIL IF: a malformed line were skipped and parsing resumed. This is
