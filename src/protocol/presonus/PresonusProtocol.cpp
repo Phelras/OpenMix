@@ -28,6 +28,22 @@ PresonusProtocol::PresonusProtocol(const MixerCapabilities& caps, QObject* paren
     });
     QObject::connect(&m_session, &BridgeSession::socketError, this,
                      [this](const QString& e) { emit connectionError(e); });
+
+    // A refused request is HANDLED, not discarded. ch.fader / ch.mute /
+    // ch.name are requests in the schema: the bridge answers ok or error, and
+    // a driver that fires them and never reads the reply looks exactly like
+    // one that works until the console refuses something and nobody hears.
+    // Surfaced through connectionError so it reaches the UI's log, not only
+    // stderr.
+    QObject::connect(&m_session, &BridgeSession::requestFailed, this,
+                     [this](int, const QString& op, const QString& code, const QString& msg) {
+                         emit connectionError(
+                             tr("Bridge refused %1: %2 (%3)").arg(op, code, msg));
+                     });
+    // Successful acks are deliberately NOT surfaced: one log line per fader
+    // step during a fade would bury everything else. The ok path is consumed
+    // so the pending-request table drains -- that is its whole job here.
+    QObject::connect(&m_session, &BridgeSession::requestOk, this, [](int, const QString&) {});
 }
 
 PresonusProtocol::~PresonusProtocol() {
@@ -141,6 +157,17 @@ int PresonusProtocol::latencyMs() const {
 // that sends a guessed value to a desk someone does a show on is not.
 // ---------------------------------------------------------------------------
 
+int PresonusProtocol::sendSemantic(const char* op, const QJsonObject& fields,
+                                   const QString& detail) {
+    const int id = m_session.sendRequest(QString::fromLatin1(op), fields, detail);
+    if (id == 0) {
+        // REJECTED, and said out loud. See the header for why this is not a
+        // queue. The console keeps whatever it already had.
+        qWarning("PreSonus: %s dropped - bridge link not ready (%s)", op, qPrintable(detail));
+    }
+    return id;
+}
+
 void PresonusProtocol::logStub(const char* what, const QString& detail) const {
     qDebug("PreSonus driver: %s not implemented yet (%s)", what, qPrintable(detail));
 }
@@ -176,11 +203,31 @@ void PresonusProtocol::recallScene(int sceneNumber) {
 }
 
 void PresonusProtocol::setChannelFaderDb(int channel, double level) {
-    logStub("setChannelFaderDb", QStringLiteral("ch %1 = %2 dB").arg(channel).arg(level));
+    // dB CROSSES UNCONVERTED. No taper, no 0..1, no table - the bridge owns
+    // the firmware fader curve and this side owns none of it. If this function
+    // ever needs a PreSonus fact to do its job, the protocol is wrong, not
+    // this call site.
+    //
+    // NEG_INF_DB (-999.0) passes straight through as the sentinel the schema
+    // declares. Not the string "-inf", and not -84: -84 is the bottom point of
+    // the console's fader table and means "nearly out", where the sentinel
+    // means silence.
+    QJsonObject f;
+    f[QString::fromLatin1(omb::field::kCh)] = channel;
+    f[QString::fromLatin1(omb::field::kLevelDb)] = level;
+    sendSemantic(omb::kOpChFader, f,
+                 QStringLiteral("ch %1 = %2 dB").arg(channel).arg(level));
 }
 
 void PresonusProtocol::setChannelMute(int channel, bool muted) {
-    logStub("setChannelMute", QStringLiteral("ch %1 muted=%2").arg(channel).arg(muted));
+    // `muted: true` means SILENT. Stated because the X32 wire is inverted
+    // (/mix/on 1 = unmuted) and conflating the two mutes on unmute - a latent
+    // bug that already bit the shim once on this exact parameter.
+    QJsonObject f;
+    f[QString::fromLatin1(omb::field::kCh)] = channel;
+    f[QString::fromLatin1(omb::field::kMuted)] = muted;
+    sendSemantic(omb::kOpChMute, f,
+                 QStringLiteral("ch %1 muted=%2").arg(channel).arg(muted));
 }
 
 void PresonusProtocol::setChannelPreamp(int channel, double gainDb) {
@@ -222,7 +269,13 @@ void PresonusProtocol::setChannelDynamics(int channel, bool on, double threshold
 }
 
 void PresonusProtocol::setChannelName(int channel, const QString& name) {
-    logStub("setChannelName", QStringLiteral("ch %1 = '%2'").arg(channel).arg(name));
+    // Sent verbatim. WHICH console key a name lands on (`username`, not
+    // `name`) is a PreSonus fact and lives bridge-side; this side knows only
+    // that a channel has a name.
+    QJsonObject f;
+    f[QString::fromLatin1(omb::field::kCh)] = channel;
+    f[QString::fromLatin1(omb::field::kName)] = name;
+    sendSemantic(omb::kOpChName, f, QStringLiteral("ch %1 = '%2'").arg(channel).arg(name));
 }
 
 void PresonusProtocol::setChannelColor(int channel, int color) {

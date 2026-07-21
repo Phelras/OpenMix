@@ -72,6 +72,44 @@ wire-value-vs-real-unit ambiguity that put 60 dB of preamp on four live mics
 through the shim **cannot exist at this boundary**. Do not reintroduce normalized
 0..1 values into the driver's public face.
 
+## Testing the driver
+
+Two levels, and they prove different things.
+
+**Unit — `test_presonus_protocol`**, runs in CI, needs nothing but Qt:
+
+```bash
+cmake --build <build> --target test_presonus_protocol
+QT_QPA_PLATFORM=offscreen <build>/tests/test_presonus_protocol
+```
+
+It drives the driver against a stub bridge written in this repo and asserts on
+the frames the stub decoded off the wire. Run it under `-fsanitize=address` when
+you touch anything holding a socket or a timer — a teardown use-after-free once
+printed PASS on all 13 tests and then aborted, so **check the exit code, not the
+summary line**.
+
+**Cross-process smoke — `tests/e2e/smoke.sh`**, the actual end-to-end:
+
+```bash
+cmake --build <build> --target omb_smoke_driver
+BUILD_DIR=<build> tests/e2e/smoke.sh          # SHIM_DIR=... if not ../TheatricalPresonus
+```
+
+It starts the shim's mock console and the **real** TheatricalPresonus bridge
+(`src/index.ts`, unmodified), runs a real `PresonusProtocol` against it, and
+asserts on what the **mock console decoded** at the far end.
+
+This is the only thing in either repo that puts the two real implementations on
+one socket. The unit test cannot do this job: both sides were written from the
+same schema, so a shared misreading of it satisfies both at once. If the driver
+and the bridge ever disagree, this is where it shows.
+
+It crosses the repo boundary **at runtime only** — no build dependency, which is
+the D-007 line. It **skips** (exit 0, with a reason) when the shim checkout or
+node is absent, so CI without the shim stays green. A skip is not a pass; if you
+need the coverage, run it locally with the shim present.
+
 ## Build
 
 Qt 6.11 (pin via `aqtinstall`, matches upstream CI), CMake ≥3.16, C++17. The

@@ -184,6 +184,21 @@ target_link_libraries(test_mixer_capabilities PRIVATE Qt6::Core Qt6::Test)
 target_include_directories(test_mixer_capabilities PRIVATE ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME MixerCapabilitiesTest COMMAND test_mixer_capabilities)
 
+# Cross-process smoke-test harness: a real driver against the real shim bridge.
+# NOT registered with add_test() -- it needs the TheatricalPresonus checkout and
+# node at runtime, which CI does not have. tests/e2e/smoke.sh drives it and
+# SKIPS cleanly when the shim is absent. Built by default so the script can find
+# it; it links no test framework.
+add_executable(omb_smoke_driver
+    e2e/omb_smoke_driver.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/MixerProtocol.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/MixerCapabilities.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/presonus/PresonusProtocol.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/presonus/BridgeSession.cpp
+)
+target_link_libraries(omb_smoke_driver PRIVATE Qt6::Core Qt6::Network)
+target_include_directories(omb_smoke_driver PRIVATE ${CMAKE_SOURCE_DIR}/src)
+
 add_executable(test_presonus_protocol
     test_presonus_protocol.cpp
     ${CMAKE_SOURCE_DIR}/src/protocol/MixerProtocol.cpp

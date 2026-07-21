@@ -5,6 +5,7 @@
 #include "BridgeSession.h"
 
 #include <QHash>
+#include <QJsonObject>
 #include <QString>
 #include <QVariant>
 
@@ -95,6 +96,25 @@ class PresonusProtocol : public MixerProtocol {
   private:
     void updateState();
     void logStub(const char* what, const QString& detail) const;
+
+    /**
+     * Send one semantic setter as an OMB request.
+     *
+     * WHAT HAPPENS WHEN THE LINK IS DOWN -- the decision, made once, here:
+     * REJECT AND LOG. We do not queue.
+     *
+     * OpenMix can push state before the link is up, so this path is real. The
+     * tempting alternative is to buffer and flush on connect, and it is wrong
+     * for a cue system: a queued fader move replayed at an arbitrary later
+     * moment moves a live fader at a moment nobody asked for, and the operator
+     * has no way to know it was pending. Dropping loudly leaves the console
+     * where it is and puts a line in the log naming exactly what was lost.
+     * Recovery is the core's job -- it re-applies cue state after a
+     * reconnect, which is a deliberate act with a known time.
+     *
+     * Returns the request id, or 0 if nothing was sent.
+     */
+    int sendSemantic(const char* op, const QJsonObject& fields, const QString& detail);
 
     MixerCapabilities m_capabilities;
     BridgeSession m_session;

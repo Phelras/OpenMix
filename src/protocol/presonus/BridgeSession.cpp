@@ -90,6 +90,10 @@ bool BridgeSession::isSocketConnected() const {
 
 void BridgeSession::resetSessionState() {
     m_rx.clear();
+    // Requests in flight across a disconnect will never be answered. Dropping
+    // them here means a later reconnect cannot match a stale id to a new
+    // request and report the wrong thing as refused.
+    m_pending.clear();
     m_helloComplete = false;
     m_helloSent = false;
     // Deliberately reset to false: a reconnect tells us nothing about the
@@ -279,6 +283,15 @@ void BridgeSession::handleFrame(const QJsonObject& frame) {
     if (op == QLatin1String(omb::kOpPong))
         return; // liveness already noted by noteTraffic()
 
+    if (op == QLatin1String(omb::kOpOk)) {
+        const int id = frame.value(QString::fromLatin1(omb::field::kId)).toInt(-1);
+        const auto it = m_pending.constFind(id);
+        const QString what = it != m_pending.constEnd() ? it->op : QStringLiteral("(unknown id)");
+        m_pending.remove(id);
+        emit requestOk(id, what);
+        return;
+    }
+
     if (op == QLatin1String(omb::kOpEvConsole)) {
         const QString state =
             frame.value(QString::fromLatin1(omb::field::kState)).toString();
@@ -294,7 +307,25 @@ void BridgeSession::handleFrame(const QJsonObject& frame) {
         const QString code = frame.value(QString::fromLatin1(omb::field::kCode)).toString();
         const QString msg = frame.value(QString::fromLatin1(omb::field::kMsg)).toString();
         m_lastError = QStringLiteral("%1: %2").arg(code, msg);
-        qWarning("OMB error from bridge: %s", qPrintable(m_lastError));
+
+        // An error carrying an id is a REFUSED REQUEST, and the caller is
+        // entitled to know which one. `error` is id-optional in the schema
+        // precisely because `parse` cannot read one.
+        const QJsonValue idVal = frame.value(QString::fromLatin1(omb::field::kId));
+        if (idVal.isDouble()) {
+            const int id = idVal.toInt();
+            const auto it = m_pending.constFind(id);
+            const QString what = it != m_pending.constEnd() ? it->op : QStringLiteral("(unknown id)");
+            const QString detail = it != m_pending.constEnd() ? it->detail : QString();
+            m_pending.remove(id);
+            qWarning("OMB request refused: %s%s -> %s (%s)", qPrintable(what),
+                     detail.isEmpty() ? "" : qPrintable(QStringLiteral(" [%1]").arg(detail)),
+                     qPrintable(code), qPrintable(msg));
+            emit requestFailed(id, what, code, msg);
+        } else {
+            qWarning("OMB error from bridge: %s", qPrintable(m_lastError));
+        }
+
         if (code == QLatin1String(omb::kErrVersion)) {
             emit versionMismatch(-1, OMB_PROTO_MAJOR);
             m_lossReason = m_lastError;
@@ -316,12 +347,26 @@ bool BridgeSession::sendFrame(const QString& op, QJsonObject fields) {
     return m_socket.write(line) == line.size();
 }
 
-int BridgeSession::sendRequest(const QString& op, QJsonObject fields) {
+int BridgeSession::sendRequest(const QString& op, QJsonObject fields, const QString& detail) {
     if (!m_helloComplete || !isSocketConnected())
         return 0;
     const int id = m_nextId++;
     fields[QString::fromLatin1(omb::field::kId)] = id;
-    return sendFrame(op, fields) ? id : 0;
+    if (!sendFrame(op, fields))
+        return 0;
+
+    // A bridge that stops answering must not grow this without bound. 1024 is
+    // far above any real burst (a cue touches tens of channels, not thousands)
+    // and the drop is logged rather than silent.
+    constexpr int kMaxPending = 1024;
+    if (m_pending.size() >= kMaxPending) {
+        qWarning("OMB: %d requests awaiting a reply; dropping the oldest tracking entry. "
+                 "The bridge is not acknowledging.",
+                 m_pending.size());
+        m_pending.erase(m_pending.begin());
+    }
+    m_pending.insert(id, Pending{op, detail});
+    return id;
 }
 
 } // namespace OpenMix

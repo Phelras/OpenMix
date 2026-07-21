@@ -1,3 +1,4 @@
+#include "core/LevelDb.h"
 #include "protocol/presonus/PresonusProtocol.h"
 #include "protocol/presonus/omb_protocol.generated.h"
 
@@ -29,6 +30,27 @@ class StubBridge : public QObject {
     bool listen() { return m_server.listen(QHostAddress::LocalHost, 0); }
     [[nodiscard]] int port() const { return m_server.serverPort(); }
     [[nodiscard]] QStringList opsSeen() const { return m_opsSeen; }
+
+    // Every frame the driver sent, decoded from the wire by THIS side.
+    //
+    // Assertions read these, never a driver-side getter. A read-back asserts on
+    // the value you just set and passes for free -- the shim caught exactly
+    // that on volume, which the console does not echo, so a read-back there was
+    // reading stale state and agreeing with itself.
+    [[nodiscard]] QVector<QJsonObject> framesOf(const char* op) const {
+        QVector<QJsonObject> out;
+        for (const QJsonObject& f : m_frames)
+            if (f.value(QString::fromLatin1(omb::field::kOp)).toString() == QLatin1String(op))
+                out << f;
+        return out;
+    }
+    void clearFrames() {
+        m_frames.clear();
+        m_opsSeen.clear();
+    }
+    // When true, every request that arrives is answered `ok`, as the real
+    // bridge does. Off by default so existing tests see no extra traffic.
+    bool ackRequests = false;
     [[nodiscard]] bool hasClient() const { return m_client != nullptr; }
     [[nodiscard]] bool clientStillOpen() const {
         return m_client && m_client->state() == QAbstractSocket::ConnectedState;
@@ -76,6 +98,16 @@ class StubBridge : public QObject {
             const QJsonObject o = QJsonDocument::fromJson(line).object();
             const QString op = o.value(QString::fromLatin1(omb::field::kOp)).toString();
             m_opsSeen << op;
+            m_frames << o;
+
+            if (ackRequests && o.contains(QString::fromLatin1(omb::field::kId)) &&
+                op != QLatin1String(omb::kOpHello)) {
+                QJsonObject ack;
+                ack[QString::fromLatin1(omb::field::kOp)] = QString::fromLatin1(omb::kOpOk);
+                ack[QString::fromLatin1(omb::field::kId)] =
+                    o.value(QString::fromLatin1(omb::field::kId));
+                sendFrame(ack);
+            }
 
             if (op == QLatin1String(omb::kOpHello)) {
                 QJsonObject reply;
@@ -98,6 +130,7 @@ class StubBridge : public QObject {
     QTcpSocket* m_client = nullptr;
     QByteArray m_rx;
     QStringList m_opsSeen;
+    QVector<QJsonObject> m_frames;
 };
 
 class TestPresonusProtocol : public QObject {
@@ -386,6 +419,231 @@ class TestPresonusProtocol : public QObject {
         // into freed memory if the guards were gone.
         QTest::qWait(50);
         QVERIFY(true); // reaching here without a crash IS the assertion
+    }
+
+    // -----------------------------------------------------------------------
+    // Semantic setters -> OMB frames
+    // -----------------------------------------------------------------------
+    // Every assertion below reads what the STUB decoded off the wire. None of
+    // them read anything back off the driver.
+
+    void faderSetter_sendsDbUnconverted() {
+        StubBridge bridge;
+        QVERIFY(bridge.listen());
+        bridge.announceConsoleUp = true;
+        bridge.ackRequests = true;
+
+        PresonusProtocol driver(MixerCapabilities::forProtocolId("studiolive-32sx"));
+        QVERIFY(driver.connect(QStringLiteral("127.0.0.1"), bridge.port()));
+        QTRY_COMPARE(driver.connectionState(), ConnectionState::Connected);
+        bridge.clearFrames();
+
+        driver.setChannelFaderDb(9, -6.0);
+
+        // EXACTLY ONE frame, not "at least one". A setter that emitted a frame
+        // per property, or retried, would pass a >= check and flood a console.
+        QTRY_COMPARE(bridge.framesOf(omb::kOpChFader).size(), 1);
+        const QJsonObject f = bridge.framesOf(omb::kOpChFader).first();
+
+        // WOULD FAIL IF: the setter were still the logging stub (zero frames),
+        // or sent the op under a hand-typed name that drifted from the header.
+        QCOMPARE(f.value(QString::fromLatin1(omb::field::kCh)).toInt(), 9);
+
+        // THE ASSERTION THIS TASK EXISTS FOR. dB crosses UNCONVERTED.
+        //
+        // WOULD FAIL IF: the driver applied any taper or normalisation. -6 dB
+        // as an X32-style 0..1 wire value is ~0.4; through the console's fader
+        // table it is ~0.56; either would be a plausible-looking number here
+        // and both are wrong. The driver must contain no curve at all, and
+        // this is the check that says so.
+        QCOMPARE(f.value(QString::fromLatin1(omb::field::kLevelDb)).toDouble(), -6.0);
+
+        // Requests carry an id -- the schema makes ch.fader a request and the
+        // bridge answers ok. WOULD FAIL IF: sent as a fire-and-forget frame,
+        // in which case the bridge's reply would never be matched to anything
+        // and a refusal would be invisible.
+        QVERIFY(f.contains(QString::fromLatin1(omb::field::kId)));
+    }
+
+    // WOULD FAIL IF: -inf were stringified ("-inf"), clamped to the console's
+    // -84 table floor, or dropped. -84 means "nearly out"; the sentinel means
+    // silence, and a cue that fades to -inf must land on silence exactly.
+    void faderSetter_negInfTravelsAsTheSentinel() {
+        StubBridge bridge;
+        QVERIFY(bridge.listen());
+        bridge.announceConsoleUp = true;
+        bridge.ackRequests = true;
+
+        PresonusProtocol driver(MixerCapabilities::forProtocolId("studiolive-32sx"));
+        QVERIFY(driver.connect(QStringLiteral("127.0.0.1"), bridge.port()));
+        QTRY_COMPARE(driver.connectionState(), ConnectionState::Connected);
+        bridge.clearFrames();
+
+        driver.setChannelFaderDb(3, NEG_INF_DB);
+
+        QTRY_COMPARE(bridge.framesOf(omb::kOpChFader).size(), 1);
+        const QJsonValue v =
+            bridge.framesOf(omb::kOpChFader).first().value(QString::fromLatin1(omb::field::kLevelDb));
+        QVERIFY2(v.isDouble(), "levelDb must be a JSON number, never a string sentinel");
+        QCOMPARE(v.toDouble(), omb::kNegInfDb);
+        QCOMPARE(v.toDouble(), NEG_INF_DB); // header and LevelDb.h agree
+    }
+
+    // WOULD FAIL IF: the boolean were inverted (X32's /mix/on is 1 = UNMUTED,
+    // and conflating the two mutes on unmute -- the exact latent bug the shim
+    // shipped once), or sent as an int/string rather than a JSON bool.
+    void muteSetter_sendsBoolNotInverted() {
+        StubBridge bridge;
+        QVERIFY(bridge.listen());
+        bridge.announceConsoleUp = true;
+        bridge.ackRequests = true;
+
+        PresonusProtocol driver(MixerCapabilities::forProtocolId("studiolive-32sx"));
+        QVERIFY(driver.connect(QStringLiteral("127.0.0.1"), bridge.port()));
+        QTRY_COMPARE(driver.connectionState(), ConnectionState::Connected);
+        bridge.clearFrames();
+
+        driver.setChannelMute(4, true);
+        QTRY_COMPARE(bridge.framesOf(omb::kOpChMute).size(), 1);
+        QJsonObject f = bridge.framesOf(omb::kOpChMute).first();
+        QCOMPARE(f.value(QString::fromLatin1(omb::field::kCh)).toInt(), 4);
+        const QJsonValue muted = f.value(QString::fromLatin1(omb::field::kMuted));
+        QVERIFY2(muted.isBool(), "muted must be a JSON bool");
+        QCOMPARE(muted.toBool(), true);
+
+        bridge.clearFrames();
+        driver.setChannelMute(4, false);
+        QTRY_COMPARE(bridge.framesOf(omb::kOpChMute).size(), 1);
+        QCOMPARE(bridge.framesOf(omb::kOpChMute)
+                     .first()
+                     .value(QString::fromLatin1(omb::field::kMuted))
+                     .toBool(),
+                 false);
+    }
+
+    // WOULD FAIL IF: the driver truncated, escaped, or -- worst -- tried to
+    // pick a console key. Which key a name lands on (`username`, not `name`)
+    // is a PreSonus fact and must not appear on this side at all.
+    void nameSetter_sendsStringVerbatim() {
+        StubBridge bridge;
+        QVERIFY(bridge.listen());
+        bridge.announceConsoleUp = true;
+        bridge.ackRequests = true;
+
+        PresonusProtocol driver(MixerCapabilities::forProtocolId("studiolive-32sx"));
+        QVERIFY(driver.connect(QStringLiteral("127.0.0.1"), bridge.port()));
+        QTRY_COMPARE(driver.connectionState(), ConnectionState::Connected);
+        bridge.clearFrames();
+
+        driver.setChannelName(12, QStringLiteral("Wayne"));
+        QTRY_COMPARE(bridge.framesOf(omb::kOpChName).size(), 1);
+        const QJsonObject f = bridge.framesOf(omb::kOpChName).first();
+        QCOMPARE(f.value(QString::fromLatin1(omb::field::kCh)).toInt(), 12);
+        QCOMPARE(f.value(QString::fromLatin1(omb::field::kName)).toString(),
+                 QStringLiteral("Wayne"));
+    }
+
+    // WOULD FAIL IF: an unwired setter quietly sent something. Wiring a setter
+    // whose server op answers `not_implemented` would be testing a guaranteed
+    // error path and calling it success -- so the ones still stubbed must emit
+    // NOTHING, and this is what says so.
+    void unwiredSetters_sendNothing() {
+        StubBridge bridge;
+        QVERIFY(bridge.listen());
+        bridge.announceConsoleUp = true;
+        bridge.ackRequests = true;
+
+        PresonusProtocol driver(MixerCapabilities::forProtocolId("studiolive-32sx"));
+        QVERIFY(driver.connect(QStringLiteral("127.0.0.1"), bridge.port()));
+        QTRY_COMPARE(driver.connectionState(), ConnectionState::Connected);
+        bridge.clearFrames();
+
+        driver.setChannelPreamp(1, 30.0);
+        driver.setChannelEqOn(1, true);
+        driver.setDcaFaderDb(1, 0.0);
+        driver.setChannelDcaMask(1, 0x5);
+        QTest::qWait(150);
+
+        QCOMPARE(bridge.framesOf(omb::kOpChGain).size(), 0);
+        QCOMPARE(bridge.framesOf(omb::kOpChEqOn).size(), 0);
+        QCOMPARE(bridge.framesOf(omb::kOpDcaFader).size(), 0);
+        QCOMPARE(bridge.framesOf(omb::kOpDcaMask).size(), 0);
+    }
+
+    // A SETTER BEFORE CONNECT. Documented decision: reject and log, never
+    // queue -- a queued fader move replayed at an arbitrary later moment moves
+    // a live fader when nobody asked.
+    //
+    // WOULD FAIL IF: the setter dereferenced a socket that does not exist
+    // (abort), or silently buffered (the frame would appear after connect,
+    // which the second half of this test rules out).
+    //
+    // RUN THIS UNDER ASan. The last session shipped a teardown use-after-free
+    // that printed PASS on every test and then aborted; a setter on an
+    // unconnected driver is exactly the lifetime-touching path that hides one.
+    void setterBeforeConnect_isRejectedNotQueued() {
+        PresonusProtocol driver(MixerCapabilities::forProtocolId("studiolive-32sx"));
+        QCOMPARE(driver.connectionState(), ConnectionState::Disconnected);
+
+        // Must not crash, must not hang.
+        driver.setChannelFaderDb(9, -6.0);
+        driver.setChannelMute(9, true);
+        driver.setChannelName(9, QStringLiteral("Ghost"));
+        QCOMPARE(driver.connectionState(), ConnectionState::Disconnected);
+
+        // Now connect, and prove nothing was held back and replayed.
+        StubBridge bridge;
+        QVERIFY(bridge.listen());
+        bridge.announceConsoleUp = true;
+        bridge.ackRequests = true;
+        QVERIFY(driver.connect(QStringLiteral("127.0.0.1"), bridge.port()));
+        QTRY_COMPARE(driver.connectionState(), ConnectionState::Connected);
+        QTest::qWait(200);
+
+        QCOMPARE(bridge.framesOf(omb::kOpChFader).size(), 0);
+        QCOMPARE(bridge.framesOf(omb::kOpChMute).size(), 0);
+        QCOMPARE(bridge.framesOf(omb::kOpChName).size(), 0);
+    }
+
+    // A refused request must reach the application, not vanish into stderr.
+    //
+    // WOULD FAIL IF: the driver ignored `error` replies -- which it did until
+    // this task. That is invisible in every other test: a driver that fires
+    // and forgets looks identical to one that works, until the console refuses
+    // something and nobody hears.
+    void refusedRequest_surfacesToTheApplication() {
+        StubBridge bridge;
+        QVERIFY(bridge.listen());
+        bridge.announceConsoleUp = true;
+        bridge.ackRequests = false; // we answer by hand, with an error
+
+        PresonusProtocol driver(MixerCapabilities::forProtocolId("studiolive-32sx"));
+        QSignalSpy errSpy(&driver, &MixerProtocol::connectionError);
+        QVERIFY(driver.connect(QStringLiteral("127.0.0.1"), bridge.port()));
+        QTRY_COMPARE(driver.connectionState(), ConnectionState::Connected);
+        bridge.clearFrames();
+
+        driver.setChannelFaderDb(99, 0.0); // out of range for a 32-channel desk
+        QTRY_COMPARE(bridge.framesOf(omb::kOpChFader).size(), 1);
+        const int id = bridge.framesOf(omb::kOpChFader)
+                           .first()
+                           .value(QString::fromLatin1(omb::field::kId))
+                           .toInt();
+
+        QJsonObject err;
+        err[QString::fromLatin1(omb::field::kOp)] = QString::fromLatin1(omb::kOpError);
+        err[QString::fromLatin1(omb::field::kId)] = id;
+        err[QString::fromLatin1(omb::field::kCode)] =
+            QString::fromLatin1(omb::kErrOutOfRange);
+        err[QString::fromLatin1(omb::field::kMsg)] = QStringLiteral("ch.fader.ch 99 outside 1..32");
+        bridge.sendFrame(err);
+
+        QTRY_COMPARE(errSpy.count(), 1);
+        const QString text = errSpy.first().first().toString();
+        QVERIFY2(text.contains(QLatin1String(omb::kOpChFader)),
+                 "the surfaced error must name the op that was refused");
+        QVERIFY2(text.contains(QLatin1String(omb::kErrOutOfRange)),
+                 "the surfaced error must carry the OMB error code");
     }
 
     // -----------------------------------------------------------------------

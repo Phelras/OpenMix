@@ -3,6 +3,7 @@
 #include "omb_protocol.generated.h"
 
 #include <QByteArray>
+#include <QHash>
 #include <QJsonObject>
 #include <QObject>
 #include <QString>
@@ -55,8 +56,12 @@ class BridgeSession : public QObject {
     [[nodiscard]] QString lastError() const { return m_lastError; }
 
     // Sends a frame, stamping in an id and returning it. Returns 0 if the
-    // session is not ready, in which case nothing was sent.
-    int sendRequest(const QString& op, QJsonObject fields = {});
+    // session is not ready, in which case NOTHING WAS SENT and the caller must
+    // treat it as a drop -- see PresonusProtocol::sendSemantic.
+    //
+    // `detail` is remembered only so a later error naming this id can say what
+    // it was about; it never goes on the wire.
+    int sendRequest(const QString& op, QJsonObject fields = {}, const QString& detail = {});
 
     // Sends a frame with no id (events, ping/pong, hello).
     bool sendFrame(const QString& op, QJsonObject fields = {});
@@ -73,6 +78,12 @@ class BridgeSession : public QObject {
     void setReconnectEnabled(bool enabled);
 
   signals:
+    // A request this side sent was acknowledged. `op` is the op that was sent.
+    void requestOk(int id, const QString& op);
+    // A request this side sent was refused. `code` is an OMB error code.
+    // NOT emitted for framing failures, which are not tied to a request.
+    void requestFailed(int id, const QString& op, const QString& code, const QString& msg);
+
     // Both sides exchanged a compatible hello.
     void helloCompleted();
     // The peer's proto major differs from ours. The socket is already closing.
@@ -113,6 +124,20 @@ class BridgeSession : public QObject {
     bool m_consoleUp = false;
     bool m_helloSent = false;
     QString m_lastError;
+
+    // Requests awaiting ok/error, so a refusal can name what it refused.
+    //
+    // The schema makes ch.fader / ch.mute / ch.name REQUESTS: they carry an id
+    // and the bridge answers ok or error. A driver that fires them and ignores
+    // the reply looks identical to one that works, right up until the console
+    // refuses something and nobody hears -- a cue that reports success and
+    // moves nothing. Bounded below, because a bridge that stops replying must
+    // not grow this without limit.
+    struct Pending {
+        QString op;
+        QString detail;
+    };
+    QHash<int, Pending> m_pending;
     // Set by whoever initiates a teardown so onDisconnected() can report WHY,
     // rather than the generic "socket closed" it would otherwise fall back to.
     QString m_lossReason;
