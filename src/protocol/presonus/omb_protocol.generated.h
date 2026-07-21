@@ -1,12 +1,9 @@
 // VENDORED from the shim repo - DO NOT EDIT.
-//
-//   source:    shim:data/omb_schema.json
+//   source:    shim:data/omb_schema.json  (schema 1.1)
 //   generator: shim:scripts/gen-omb.mjs
-//   vendored:  2026-07-21
+//   vendored:  2026-07-21 (re-vendor: schema 1.0 -> 1.1, adds not_implemented)
 //
-// Regenerate in the shim, then copy the output here. The fork builds
-// standalone: no build-time path dependency on the shim (D-007). Drift is
-// caught at runtime by the hello frame's version check.
+// Regenerate in the shim, copy here. Fork builds standalone (D-007).
 
 #pragma once
 
@@ -16,7 +13,7 @@
 // Hand edits are overwritten and will fail the generated-files test.
 //
 // Protocol: OMB — OpenMix <-> Bridge protocol
-// Schema version: 1.0
+// Schema version: 1.1
 // Source: data/omb_schema.json
 // Generator: scripts/gen-omb.mjs
 //
@@ -38,8 +35,8 @@
 #include <cstdint>
 
 #define OMB_PROTO_MAJOR 1
-#define OMB_PROTO_MINOR 0
-#define OMB_SCHEMA_VERSION "1.0"
+#define OMB_PROTO_MINOR 1
+#define OMB_SCHEMA_VERSION "1.1"
 
 namespace omb {
 
@@ -61,7 +58,7 @@ constexpr int kProtoMajor = 1;
 
 // Minor mismatch is tolerated. A higher minor may send ops the peer does not
 // know; the peer answers `unknown_op` and both continue. [omb]
-constexpr int kProtoMinor = 0;
+constexpr int kProtoMinor = 1;
 
 // SYMMETRIC by design. Both sides ping. This is deliberately unlike the X32's
 // one-directional 24 s rule, where OpenMix silently dropped us because only IT
@@ -362,6 +359,20 @@ constexpr char kErrNoHello[] = "no_hello";
 // NOT fatal — this is how a minor-version-newer peer degrades gracefully.
 // Echoes the id if the frame carried one.
 constexpr char kErrUnknownOp[] = "unknown_op";
+
+// The op is defined in this schema and understood, but this build of the
+// bridge has not wired it up yet. `msg` carries the op name.
+// ADDED IN 1.1. Deliberately DISTINCT from `unknown_op`, and the distinction
+// is load-bearing: `unknown_op` means the peer has never heard of the op,
+// which a driver may reasonably treat as a permanent capability gap and
+// downgrade around forever. `not_implemented` means 'defined, understood, not
+// built yet' — the right response is to surface it and try again after a
+// bridge upgrade, never to disable the feature. Answering these with silence,
+// or with a fake `ok`, is what this code exists to prevent: a cue that reports
+// success and moves nothing is worse than one that fails loudly. NOT listed in
+// any op's `errors` array on purpose — it is a property of a BUILD, not of an
+// op, and every op can return it while a front-end is being filled in.
+constexpr char kErrNotImplemented[] = "not_implemented";
 
 // A required field is missing, or present with the wrong JSON type.
 // `msg` names the offending field. Distinct from out_of_range: this is a shape

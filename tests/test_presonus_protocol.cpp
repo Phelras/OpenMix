@@ -404,7 +404,7 @@ class TestPresonusProtocol : public QObject {
     // frame as well.
     void generatedHeader_isTheSingleSourceOfConstants() {
         QCOMPARE(OMB_PROTO_MAJOR, 1);
-        QCOMPARE(QString::fromLatin1(OMB_SCHEMA_VERSION), QStringLiteral("1.0"));
+        QCOMPARE(QString::fromLatin1(OMB_SCHEMA_VERSION), QStringLiteral("1.1"));
         QCOMPARE(omb::kDefaultPort, 10099);
         QCOMPARE(omb::kDcaGroups, 24);
         QCOMPARE(omb::kInputChannels, 32);
