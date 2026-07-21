@@ -41,8 +41,15 @@ PresonusProtocol::PresonusProtocol(const MixerCapabilities& caps, QObject* paren
                              tr("Bridge refused %1: %2 (%3)").arg(op, code, msg));
                      });
     // Successful acks are deliberately NOT surfaced: one log line per fader
-    // step during a fade would bury everything else. The ok path is consumed
-    // so the pending-request table drains -- that is its whole job here.
+    // step during a fade would bury everything else.
+    //
+    // This lambda is a TRUE no-op, and says so rather than implying otherwise:
+    // BridgeSession removes the pending entry itself before emitting, so the
+    // table drains whether or not anything is connected here. The connection
+    // exists to mark where per-request completion attaches when something
+    // needs it -- cue-landing verification is the obvious caller, since
+    // supportsParameterFeedback() is true and the core will eventually want to
+    // know a write landed rather than assuming it.
     QObject::connect(&m_session, &BridgeSession::requestOk, this, [](int, const QString&) {});
 }
 
