@@ -40,7 +40,7 @@ void ConnectionPanel::populateProtocolCombo() {
     // redundant manufacturer prefix from each model so the list scans quickly
     const Manufacturer order[] = {Manufacturer::Behringer, Manufacturer::Midas,
                                   Manufacturer::AllenHeath, Manufacturer::Yamaha,
-                                  Manufacturer::DiGiCo};
+                                  Manufacturer::DiGiCo,     Manufacturer::PreSonus};
     auto* model = qobject_cast<QStandardItemModel*>(m_protocolCombo->model());
     for (Manufacturer man : order) {
         const QVector<MixerCapabilities> group = MixerCapabilities::forManufacturer(man);

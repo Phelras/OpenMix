@@ -37,6 +37,8 @@ enum class ConsoleType {
     SD11, // DiGiCo SD11
     SD12, // DiGiCo SD12
 
+    StudioLive32SX, // PreSonus StudioLive 32SX, via the bridge
+
     Loopback, // loopback for testing
 
     Unknown
@@ -48,11 +50,12 @@ enum class ProtocolType {
     MidiTcp,   // MIDI over TCP (SQ, GLD)
     BinaryTcp, // custom binary TCP (Avantis, dLive)
     TextTcp,   // text-based TCP (Yamaha TF/QL/CL/DM7)
+    BridgeTcp, // line-delimited JSON over TCP to a local bridge process
     Internal   // internal loopback (no network)
 };
 
 // manufacturer categories
-enum class Manufacturer { Behringer, Midas, AllenHeath, Yamaha, DiGiCo, Unknown };
+enum class Manufacturer { Behringer, Midas, AllenHeath, Yamaha, DiGiCo, PreSonus, Unknown };
 
 // capabilities descriptor for each console type
 struct MixerCapabilities {

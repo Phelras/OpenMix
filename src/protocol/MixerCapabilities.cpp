@@ -522,6 +522,31 @@ MixerCapabilities MixerCapabilities::forConsole(ConsoleType type) {
         break;
 
     // Loopback
+    // PreSonus StudioLive 32SX, reached through the TheatricalPresonus bridge
+    // rather than directly: the console speaks UCNET, and every PreSonus fact
+    // (curves, key names, gain staging) lives bridge-side. This driver speaks
+    // the OMB protocol in real units and holds none of it.
+    case ConsoleType::StudioLive32SX:
+        caps.manufacturer = Manufacturer::PreSonus;
+        caps.protocol = ProtocolType::BridgeTcp;
+        caps.displayName = "PreSonus StudioLive 32SX (bridge)";
+        caps.protocolId = "studiolive-32sx";
+        // the BRIDGE's port. The console's own address is the bridge's
+        // configuration, and is never named on this side.
+        caps.defaultPort = 10099;
+        caps.dcaCount = 24; // filtergroup.ch1..24
+        caps.inputChannels = 32;
+        caps.mixBuses = 16; // FlexMixes
+        caps.matrixOutputs = 0;
+        // scenes: left at the default. PreSonus projects/scenes are not a 1:1
+        // match for a flat scene index and the mapping is unsettled - see the
+        // open question in the commit message. Do not read 100 as a fact.
+        caps.maxDCANameLength = 6;
+        caps.eqBandsPerChannel = 4;
+        caps.supportsChannelEQ = true;
+        caps.eqBandTypes = {"LShv", "PEQ", "PEQ", "HShv"};
+        break;
+
     case ConsoleType::Loopback:
         caps.manufacturer = Manufacturer::Unknown;
         caps.protocol = ProtocolType::Internal;
@@ -614,6 +639,10 @@ MixerCapabilities MixerCapabilities::forProtocolId(const QString& protocolId) {
     if (id == "dm7")
         return forConsole(ConsoleType::DM7);
 
+    // PreSonus (via bridge)
+    if (id == "studiolive-32sx" || id == "studiolive32sx" || id == "32sx")
+        return forConsole(ConsoleType::StudioLive32SX);
+
     // DiGiCo SD
     if (id == "sd7")
         return forConsole(ConsoleType::SD7);
@@ -667,6 +696,9 @@ QVector<MixerCapabilities> MixerCapabilities::allSupported() {
     all.append(forConsole(ConsoleType::SD9));
     all.append(forConsole(ConsoleType::SD11));
     all.append(forConsole(ConsoleType::SD12));
+
+    // PreSonus
+    all.append(forConsole(ConsoleType::StudioLive32SX));
 
     return all;
 }
@@ -733,6 +765,10 @@ bool MixerCapabilities::isSupported() const {
     case ConsoleType::Wing:
         return true;
 
+    // PreSonus (bridge-fronted)
+    case ConsoleType::StudioLive32SX:
+        return true;
+
     default:
         return false;
     }
@@ -750,6 +786,8 @@ QString MixerCapabilities::manufacturerName() const {
         return "Yamaha";
     case Manufacturer::DiGiCo:
         return "DiGiCo";
+    case Manufacturer::PreSonus:
+        return "PreSonus";
     default:
         return "Unknown";
     }
@@ -773,6 +811,8 @@ QString protocolTypeToString(ProtocolType type) {
         return "Binary/TCP";
     case ProtocolType::TextTcp:
         return "Text/TCP";
+    case ProtocolType::BridgeTcp:
+        return "Bridge/TCP";
     case ProtocolType::Internal:
         return "Internal";
     default:

@@ -176,6 +176,9 @@ set(SOURCES
     src/protocol/behringer/X32Protocol.cpp
     src/protocol/behringer/WingProtocol.cpp
 
+    src/protocol/presonus/PresonusProtocol.cpp
+    src/protocol/presonus/BridgeSession.cpp
+
     src/protocol/allenheath/AllenHeathMidiProtocol.cpp
     src/protocol/allenheath/SQProtocol.cpp
     src/protocol/allenheath/QuProtocol.cpp

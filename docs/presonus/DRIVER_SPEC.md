@@ -70,7 +70,7 @@ with one v1 implementation, `BridgeSession`.
 | `src/protocol/MixerCapabilities.cpp:5-529` | caps entry — see below |
 | `MixerCapabilities.cpp:531-608, 610-648, 660-715, 717-732` | `forProtocolId("studiolive-32sx")`, `allSupported()`, `isSupported()`, `manufacturerName()` |
 | `src/protocol/ProtocolFactory.cpp:31-89, 96-129` | factory case + `isImplemented` |
-| `src/ui/ConnectionPanel.cpp:46` | PreSonus appears via `forManufacturer` once the enum exists; verify the manufacturer loop includes it |
+| `src/ui/ConnectionPanel.cpp:41-43` | **CORRECTED 2026-07-21 — this was wrong.** PreSonus does NOT appear automatically. `populateProtocolCombo()` iterates a hard-coded `const Manufacturer order[]` array; a manufacturer absent from it is silently omitted from the combo no matter what `forManufacturer` returns. `Manufacturer::PreSonus` must be appended to that array. Verified by reading the function, not by assuming. |
 | **`src/ui/DCAMappingPanel.cpp:725`** | **REQUIRED — see the trap below.** Re-gate "Sync from Mixer" on a capability, not on `ProtocolType` |
 | `CMakeLists.txt` SOURCES | `src/protocol/presonus/PresonusProtocol.{h,cpp}`, `BridgeSession.{h,cpp}` |
 | `tests/CMakeLists.txt` | `test_presonus_protocol` |

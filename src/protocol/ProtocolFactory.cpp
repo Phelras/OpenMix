@@ -11,6 +11,7 @@
 #include "behringer/WingProtocol.h"
 #include "behringer/X32Protocol.h"
 #include "digico/DiGiCoProtocol.h"
+#include "presonus/PresonusProtocol.h"
 #include "yamaha/YamahaCLProtocol.h"
 #include "yamaha/YamahaDM7Protocol.h"
 #include "yamaha/YamahaQLProtocol.h"
@@ -80,6 +81,9 @@ MixerProtocol* ProtocolFactory::create(const MixerCapabilities& caps, QObject* p
     case ConsoleType::SD12:
         return new DiGiCoProtocol(caps, parent);
 
+    case ConsoleType::StudioLive32SX:
+        return new PresonusProtocol(caps, parent);
+
     case ConsoleType::Loopback:
         return new LoopbackProtocol(caps, parent);
 
@@ -121,6 +125,7 @@ bool ProtocolFactory::isImplemented(ConsoleType type) {
     case ConsoleType::SD9:
     case ConsoleType::SD11:
     case ConsoleType::SD12:
+    case ConsoleType::StudioLive32SX:
     case ConsoleType::Loopback:
         return true;
     default:

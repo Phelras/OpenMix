@@ -184,6 +184,17 @@ target_link_libraries(test_mixer_capabilities PRIVATE Qt6::Core Qt6::Test)
 target_include_directories(test_mixer_capabilities PRIVATE ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME MixerCapabilitiesTest COMMAND test_mixer_capabilities)
 
+add_executable(test_presonus_protocol
+    test_presonus_protocol.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/MixerProtocol.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/MixerCapabilities.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/presonus/PresonusProtocol.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/presonus/BridgeSession.cpp
+)
+target_link_libraries(test_presonus_protocol PRIVATE Qt6::Core Qt6::Network Qt6::Test)
+target_include_directories(test_presonus_protocol PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME PresonusProtocolTest COMMAND test_presonus_protocol)
+
 add_executable(test_dca_override_strip
     test_dca_override_strip.cpp
     ${CMAKE_SOURCE_DIR}/src/ui/DCAOverrideStrip.cpp
