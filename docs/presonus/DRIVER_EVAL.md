@@ -57,10 +57,10 @@ reporting the code and the doc is stale; each case is called out.
 
 | Claimed regression | Actual state |
 |---|---|
-| "Level offsets are acked-but-not-applied" | **Stale — wired 2026-07-16** (c30903f). The slash path converts real dB through the firmware's 5-point fader table (`src/x32/realUnits.ts:150`), and both segments the offsets touch were read back off the console (wire 0.2470703125 → −27.6 dB, wire 0.576 → −6.0 dB). ⚠️ Residual: **never exercised via a real TheatreMix offset** — the wire values are confirmed, the end-to-end feature is not (`docs/FEATURE_TEST_PLAN.md` row 2). |
+| "Level offsets are acked-but-not-applied" | **Stale — wired 2026-07-16** (c30903f). The slash path converts real dB through the firmware's 5-point fader table (`src/x32/realUnits.ts:150`), and both segments the offsets touch were read back off the console (wire 0.2470703125 → −27.6 dB, wire 0.576 → −6.0 dB). ⚠️ Residual: **never exercised via a real TheatreMix offset** — the wire values are confirmed, the end-to-end feature is not (`shim:docs/LESSONS.md` row 2). |
 | "`grp/dca` SET is unbridged and warns" | **Stale — implemented** (`src/bridge/dcaBridge.ts:195-225`), diffed against a write-through shadow, and live-verified at the Majestic 2026-07-15 (the accumulation bug was found by the operator and fixed, aaa68ae + root cause 734d609). `ARCHITECTURE.md`'s "Still open" line predates this. |
 | "`/ch/NN/mix/on` latent typed-arg case still open" | **Stale — fixed.** `router.ts:133` uses `onArgToInt`, which unwraps the `{type:"i",value}` envelope; both slash and direct shapes are accepted. |
-| "router.ts is still Phase-1 stub routes; Fat Channel discovery unwired" | **Stale — `ROADMAP.md` is out of date.** `router.ts` has real fader/mute/name/main routes; `fatChannelBridge.ts` registers ~832 Fat Channel handlers with hardware-confirmed conversions (probe-semantics: eq gain/freq/thr/Q all exact on the console; comp attack/release confirmed 2026-07-16, d522384). |
+| "router.ts is still Phase-1 stub routes; Fat Channel discovery unwired" | **Stale — the shim's Gitea issues is out of date.** `router.ts` has real fader/mute/name/main routes; `fatChannelBridge.ts` registers ~832 Fat Channel handlers with hardware-confirmed conversions (probe-semantics: eq gain/freq/thr/Q all exact on the console; comp attack/release confirmed 2026-07-16, d522384). |
 
 ### 1.2 The regressions that are actually open
 
@@ -90,7 +90,7 @@ disagree with what the software believes**, ordered by severity:
 Known-and-accepted (pivot does not worsen them, listed for completeness): the
 unsolicited-push gap (#48 — live editing / backup channels / cue markers cannot work,
 and any future push implementation must suppress our own PreSonus echoes or it rebuilds
-the #42 loop through a different door, `FEATURE_TEST_PLAN.md` §"THE TRAP");
+the #42 loop through a different door, `shim:docs/LESSONS.md` §"THE TRAP");
 dead-mic detection untested (#18 — `RAW_FULL_SCALE` is now 65535 and wire-consistent
 after the 2048 retraction, d61821e; whether TheatreMix's monitoring actually fires is
 unknown); FX assignments/bus mutes (#50); scene recall (#16/#17); DCA colour (enum→hex
@@ -103,10 +103,10 @@ One dark-stage session covers all four:
 1. **The ears test for `diggainactive`** — run `scripts/read-gain-chain.mjs`, put
    signal through a channel, write +10 dB of trim, listen. If inert, either write
    `diggainactive=1` alongside (after confirming it is user-settable) or retarget —
-   and log the answer in `FAT_CHANNEL_PROTOCOL.md`.
+   and log the answer in `shim:docs/PROTOCOL.md` §2.4.
 2. **Mute the mains from TheatreMix** (#46) — confirm both Subs drop, capture the PV
    frames, watch for link-state weirdness.
-3. **One real level offset through TheatreMix** (`FEATURE_TEST_PLAN.md` row 2) —
+3. **One real level offset through TheatreMix** (`shim:docs/LESSONS.md` row 2) —
    set −6 dB on a cue, watch the fader land at −6.0 on the surface.
 4. **Tag the shim** (`git tag show-safe-YYYY-MM-DD`) and freeze it as the version that
    runs shows during the driver build. The pivot stops shim *feature* work; it must
@@ -247,7 +247,7 @@ option is chosen.
 
 ### 2.8 Upstream drift — caught in the act, this session
 
-Two facts in `docs/X32_PROTOCOL_NOTES.md` are now wrong against v1.0.7:
+Two facts in `shim:docs/PROTOCOL.md` part 1 are now wrong against v1.0.7:
 
 - Keepalive cadence: notes say **8000 ms**; source says `KEEPALIVE_INTERVAL = 4500`
   (`X32Protocol.h:135`).
@@ -257,7 +257,7 @@ Two facts in `docs/X32_PROTOCOL_NOTES.md` are now wrong against v1.0.7:
 Neither currently breaks the shim (we answer `/info`, and more-frequent keepalives are
 harmless), but this is the drift risk of §3 demonstrated on the exact file we depend
 on, found only because this evaluation re-read the source. Update
-`X32_PROTOCOL_NOTES.md` regardless of the decision.
+`shim:docs/PROTOCOL.md` part 1 regardless of the decision.
 
 ---
 
@@ -271,9 +271,9 @@ What impersonating an X32 has actually cost, from the postmortems, captures, and
 | 2 | TheatreMix reconnect loop — decoded-echo feedback, 114,475 msgs / 89 s, 482 msg/s (#42; fixed via `X32.c function_slash` verbatim-ack) | multi-session; never connected until fixed | echo/fan-out semantics | TheatreMix |
 | 3 | `/dca/N/config` node command missing → 163,989 retries, cue engine frozen at Go (dcaBridge.ts:308 comment, dbb13cd) | one live-rehearsal outage | coverage (write-ack) | TheatreMix |
 | 4 | **+60 dB preamp on four live body mics** — `/ch/09/preamp/trim 10.1` real-dB read as wire value (33f9b29) | **safety incident, confirmed at the desk** | real-units-vs-wire ambiguity | TheatreMix (`/` path) |
-| 5 | **Level offset −6.0 dB would clamp to wire 0.0 = silence** — same class, caught before it fired (33f9b29, FEATURE_TEST_PLAN §3) | safety near-miss | real-units-vs-wire ambiguity | TheatreMix (`/` path) |
+| 5 | **Level offset −6.0 dB would clamp to wire 0.0 = silence** — same class, caught before it fired (33f9b29, `shim:docs/LESSONS.md` §1) | safety near-miss | real-units-vs-wire ambiguity | TheatreMix (`/` path) |
 | 6 | Typed-arg envelope traps — DCA bitmask read as NaN→0 clears memberships per cue; `ON` read as NaN mutes on unmute (#43/#44, b7278da) | two latent show bugs, found pre-show | slash-path encoding | TheatreMix (`/` path) |
-| 7 | Coverage: bridge answers 1,040 of 15,844 gettable X32 addresses; correct fix is a table-driven responder over Maillot's schema (`X32_COVERAGE_REPORT.md`) | standing engineering debt in a schema we don't own | coverage | both |
+| 7 | Coverage: bridge answers 1,040 of 15,844 gettable X32 addresses; correct fix is a table-driven responder over Maillot's schema (`shim:docs/PROTOCOL.md` §1.6) | standing engineering debt in a schema we don't own | coverage | both |
 | 8 | Upstream drift: keepalive 8000→4500 ms, `/info`+`/xinfo` handshake (§2.8); earlier: "arg[0] ignored" doc error cost a session | recurring, unbounded | drift | OpenMix |
 | 9 | X32-taper coupling: fader passthrough is only correct because the handler doesn't convert; a test greps `router.ts` to pin it (realUnits.ts:98-110, c30903f) | permanent fragility, actively guarded | impersonation semantics | both |
 
@@ -320,20 +320,20 @@ wrong, most of which this project *did* get wrong once with hardware in the room
 
 | Fact to re-implement | Where proven | Documented failure mode of getting it wrong |
 |---|---|---|
-| UBJSON decode incl. `I` int16, BE floats | `PRESONUS_GROUND_TRUTH` §7 | featherbear's own parser throws on this console's tree |
+| UBJSON decode incl. `I` int16, BE floats | `shim:docs/PROTOCOL.md` part 2 §7 | featherbear's own parser throws on this console's tree |
 | `CK`-chunk reassembly → zlib → 19,946-leaf tree | ibid. §1 | searching for top-level `ZB` finds zero → "no tree sent" |
 | PV/PS layout, value at fixed `indexOf(0)+3` | ibid. §8 | NUL-skipping scan silently corrupts every boolean/unity write (1.0 = `00 00 80 3F`) |
 | PV floats LE, UBJSON floats BE | ibid. §7 | copying a reader between them decodes garbage that often still looks plausible |
-| Fader taper = 5-point piecewise-linear firmware table | `FIRMWARE_CURVES.md`, d522384 | two prior wrong models, one "confirmed" by a 0.11 ms coincidence; failure = wrong dB on a live fader |
-| Skew curves, `1/k` from descriptor `mid` | `FIRMWARE_CURVES.md` | the invented interpolation was 17% off on Q and 42% off on comp release |
-| Key names: `filtergroup.chG.lineN`, `name`-not-`username`, `aux/ch1` mains, `sub/*` decoy | `PRESONUS_GROUND_TRUTH` §§2-5 | silent no-op writes to nonexistent keys; grep-for-"sub" trap |
+| Fader taper = 5-point piecewise-linear firmware table | `firmware-ref:docs/SKEW_AND_MID.md`, d522384 | two prior wrong models, one "confirmed" by a 0.11 ms coincidence; failure = wrong dB on a live fader |
+| Skew curves, `1/k` from descriptor `mid` | `firmware-ref:docs/SKEW_AND_MID.md` | the invented interpolation was 17% off on Q and 42% off on comp release |
+| Key names: `filtergroup.chG.lineN`, `name`-not-`username`, `aux/ch1` mains, `sub/*` decoy | `shim:docs/PROTOCOL.md` part 2 §§2-5 | silent no-op writes to nonexistent keys; grep-for-"sub" trap |
 | Echo asymmetry + own-echo suppression | ibid. §4 | naive push forwards our own echoes → rebuilds the #42 loop |
 | Meters: u16 LE, full scale 65535; MS `fdrs` = v/65536 | meterBridge.ts:69-84, d61821e | two wrong full-scale guesses already on the books |
 
 The TS implementation of all of this is ~6,400 lines of tested source plus ~30
 calibration/probe scripts and multiple console sessions. A C++ redo is realistically
 3–6k lines *plus re-verification desk time* — and the near-miss record above
-(`FEATURE_TEST_PLAN.md` §"the most important thing on this page") says the
+(`shim:docs/LESSONS.md` §"the most important thing on this page") says the
 re-verification is the expensive part, because agreement with hardware is necessary
 but not sufficient. **This bill is the strongest argument for C, exactly as the brief
 anticipated.** C's C++ surface contains none of these facts.
@@ -393,7 +393,7 @@ anticipated.** C's C++ surface contains none of these facts.
 
 ## 5. What 24 DCAs buys this venue — honest sizing
 
-This production runs **≤16 channels live, straight on faders** (`ROADMAP.md` §"Why Fat
+This production runs **≤16 channels live, straight on faders** (the shim's Gitea issues §"Why Fat
 Channel got reprioritized"); the live show file used 4 DCAs; nothing has ever been
 assigned above group 8 (the dcaBridge startup scan warns if it is,
 `dcaBridge.ts:381-397`, and has not fired in anger). **The 8-DCA ceiling does not bind

@@ -122,7 +122,7 @@ case ConsoleType::StudioLive32SX:
     caps.displayName    = "PreSonus StudioLive 32SX (bridge)";
     caps.protocolId     = "studiolive-32sx";
     caps.defaultPort    = 10099;               // the bridge's OMB port, not the console
-    caps.dcaCount       = 24;                  // filtergroup.ch1..24 — PRESONUS_GROUND_TRUTH §2
+    caps.dcaCount       = 24;                  // filtergroup.ch1..24 — `shim:docs/PROTOCOL.md` part 2 §2
     caps.inputChannels  = 32;
     caps.mixBuses       = 16;                  // FlexMixes
     caps.scenes         = /* project/scene model differs; see §8 scene mapping */;
@@ -212,66 +212,51 @@ reconnect/backoff and can be reused outright).
 
 ---
 
-## 4. The OMB protocol (OpenMix↔Bridge), v1
+## 4. The OMB protocol (OpenMix↔Bridge) — SEE THE SCHEMA
 
-Design goals, in order: (1) impossible to mis-unit — every value carries its real-unit
-field name; (2) versioned and refusable; (3) diffable in a text capture at 2 a.m.
+> **Rewritten 2026-07-21. This section used to restate 21 ops and their field
+> shapes. It no longer does, because that made it a second copy of the contract —
+> and the copies had already diverged (this spec said `db`; the schema says
+> `levelDb`). `shim:docs/LESSONS.md` §10: two copies of one source is a bug.**
 
-- **Transport:** TCP, localhost only (bind 127.0.0.1), default port 10099
-  (`OMB_PORT` env). Newline-delimited JSON, UTF-8, one object per line.
-- **Framing rule:** a line that fails to parse closes the connection with an error
-  frame — no resync heuristics (this is loopback TCP; corruption means a bug, and
-  ac80e6b taught us one malformed packet must never kill the process — the *server*
-  logs, closes that client, and keeps running).
-- **Versioning:** first frame each way is
-  `{"op":"hello","proto":1,"app":"openmix-driver","appVersion":"..."}`. Major
-  mismatch → `{"op":"error","code":"version"}` + close. The protocol constants file is
-  generated from one schema source in this repo (single owner of both ends).
-- **Requests** carry `"id"`; replies echo it: `{"op":"ok","id":7}` /
-  `{"op":"error","id":7,"code":...,"msg":...}`. Server-initiated events carry no id.
+**The protocol is defined by `shim:data/omb_schema.json` and nothing else.**
 
-### 4.1 Ops (driver → bridge)
+| what | where |
+|---|---|
+| ops, fields, units, ranges, error codes | `shim:data/omb_schema.json` — **authoritative** |
+| the C++ constants and types | `src/protocol/presonus/omb_protocol.generated.h` — **vendored, do not edit** |
+| framing, lifecycle, worked examples | `shim:docs/OMB_PROTOCOL.md` |
+| the generator | `shim:scripts/gen-omb.mjs` (`--check` verifies the vendored output is current) |
 
-| op | payload | maps to (PreSonus side, all pre-verified) |
+The header in this repo is a **vendored copy**, so the fork builds standalone
+from a fresh clone with no path dependency on the shim (D-007). When the schema
+changes: regenerate in the shim, copy the header here, commit both sides. Drift
+is caught at runtime by the `hello` frame's version check, and at build time by
+`gen-omb.mjs --check`.
+
+### What the driver may assume
+
+- **Every numeric field declares a unit in the schema.** The generator refuses a
+  schema where one does not. That refusal is the whole reason this boundary
+  exists: it is what makes the real-units-vs-wire-value ambiguity — the one that
+  put 60 dB of preamp on four live mics through the shim — unrepresentable here.
+- **−inf is `NEG_INF_DB` (−999.0), not a string.** Upstream already defines that
+  sentinel (`src/core/LevelDb.h`), so the driver passes it through untranslated.
+- **No PreSonus knowledge crosses into this repo.** Curves, key names,
+  endianness, the `diggainactive` source switch, the gain baseline arithmetic —
+  all bridge-side. If you find yourself needing a PreSonus fact to write C++
+  here, that is a design error, not a lookup.
+
+### Scale traps, because the address does not tell you the scale
+
+`PlaybackEngine` emits some values through the **raw** path, so the driver sees
+an X32-shaped address carrying an OpenMix-scaled value:
+
+| value | OpenMix core scale | note |
 |---|---|---|
-| `ch.fader` | `{ch:1..32, db:-95..10 \| "-inf"}` | dB → wire via firmware `FADER_TABLE` (`fwCurves.ts:200`, confirmed both offset segments c30903f) → `setChannelVolumeLinear(wire*100)` |
-| `ch.mute` | `{ch, muted:bool}` | `client.mute/unmute` (LINE selector) — live-proven |
-| `ch.name` | `{ch, name}` | `PS line/ch{N}/username` (`router.ts:174`; `username` holds real data — `PRESONUS_GROUND_TRUTH` §3) |
-| `ch.color` | `{ch, index:int}` | **CORRECTED 2026-07-21.** `setChannelColor(int channel, int color)` hands the driver a **driver-defined palette index**, not hex (`ScribbleController.h:78`: `int m_highlightColor = 2; // driver palette index (X32: green)`; X32 maps it to `/config/color` 0-15). The earlier `{rgb:"#RRGGBB"}` here would force an index→hex palette table into the C++ driver, violating §1's "no PreSonus knowledge in the driver". Pass the index through; the **bridge** owns the index→hex map and calls `client.setColor(hex)`. Define the PreSonus palette table once, bridge-side, and document it in `OMB_PROTOCOL.md`. |
-| `ch.gain` | `{ch, db:0..60}` | **REVISED 2026-07-21 — was `ch.trim` → `digitalgain`, which is INERT on local inputs.** Source-aware: `diggainactive == 0` (local analog) → `line/ch{N}/preampgain`, **absolute 0-60 dB, linear** (schema-declared range/curve); `diggainactive == 1` (AVB/NSB) → `digitalgain` as before. The console owns the flag and flips it on `inputsrc` change. Absolute is correct on this path: `ActorProfile.gainDb` is "preamp / head-amp gain" (`ActorProfile.h:25`) and `setChannelPreamp(int, double gainDb)` is real dB. OpenMix's X32 driver only reduces this to ±18 trim because X32 head-amp gain is patch-dependent (`X32Protocol.cpp:341-343`) — not a constraint here. **Clamp to 0-60 and log the absolute value written.** See `FAT_CHANNEL_PROTOCOL.md` §CONSEQUENCE. |
-| `ch.delay` | `{ch, ms}` | **NEW 2026-07-21.** Per-input delay confirmed to exist by the operator. **`[VERIFY]` — more open than it first looked:** X32 carries `delay/on` (int) + `delay/time` (float); PreSonus has a single `line/ch{N}/delay`. `delay/on` applies today; `delay/time` has never been seen on the wire; whether `delay = 0` means "off" is unknown (`FEATURE_TEST_PLAN.md` row 4, which says capture before coding). Do not implement from the operator's confirmation alone — it establishes the *target exists*, not the *encoding*. |
-| `ch.pan` | `{ch, pan:-100..100}` | **NEW 2026-07-21.** Real units, centre = 0. Note the shim's guard exists because pan `0` means *centre* in real units and *hard left* as a wire value (#49) — the OMB contract removes that ambiguity by construction, which is the point of real units. |
-| `ch.hpf` | `{ch, on:bool, hz:24..1000}` | `filter.hpf`, `Hz ≈ 24·41.6^wire`; off = wire 0 floor (`FAT_CHANNEL_PROTOCOL.md`; on/off synthesis logic ports from `fatChannelBridge.ts:551-627`) |
-| `ch.eq.band` | `{ch, band:1..4, hz, db, q, type?}` | `eqfreq/eqgain/eqq` via `curves.ts` (freq log 36→18k; gain lin ±15; Q skew 1/k=4.3074 [FW] — all console-exact, `FEATURE_TEST_PLAN` §5) |
-| `ch.eq.on` | `{ch, on}` | `eq.eqallon` |
-| `ch.dyn` | `{ch, on?, thresholdDb?, ratio?, attackMs?, releaseMs?, makeupDb?}` | `comp.*` via `curves.ts` (thr lin −56..0; attack/release skew [FW], console-confirmed d522384; ratio `1/(1−wire)`; makeup `[VERIFY]` — range never calibrated, `fatChannelBridge.ts:302-308`) |
-| `dca.fader` | `{dca:1..24, db}` | `filtergroup.ch{G}.volume` (0-100). `[VERIFY]`: assumed same firmware fader law as channel volume (both are `volume`-family params); confirm with one desk read before trusting DCA dB accuracy |
-| `dca.mute` | `{dca, muted}` | `client.mute/unmute` DCA selector — live-proven |
-| `dca.name` | `{dca, name}` | `PS filtergroup/ch{G}/name` — **`name`, never `username`** (key absent on filtergroup; `PRESONUS_GROUND_TRUTH` §3) |
-| `dca.mask` | `{ch, mask:u32}` (bits 0..23) | diff → `PV filtergroup/ch{G}/line{N}` = 1.0/0.0, with the write-through shadow ported from `dcaBridge.ts:157-174` (echo-poisoning defence) |
-| `main.fader` | `{db}` | `PV {target}/volume` for every `MAIN_TARGET` entry (default `aux/ch1,aux/ch2`, `config.ts`); dB→wire via `FADER_TABLE` `[VERIFY]` same-law assumption as `dca.fader` |
-| `main.mute` | `{muted}` | `PV {target}/mute` 1.0/0.0 — format `[VERIFY]` = memo gate item 2 (#46) |
-| `scene.recall` | `{index}` | `recallProjectScene()` + the index→(project,scene) config map (#15/#16) |
-| `state.snapshot` | `{}` | bulk reply: all faders (wire→dB via table inverse), mutes, names, colors, DCA masks/names/mutes/faders — serves `refresh()` |
-| `state.get` | `{path}` | single-key read (escape hatch backing `requestParameter`) |
-| `meters.sub` | `{rateMs:100}` | subscribe the meter event stream |
-| `ping` | `{}` | `pong` |
-
-### 4.2 Events (bridge → driver)
-
-| op | payload | source |
-|---|---|---|
-| `ev.fader` | `{scope:"ch"\|"dca"\|"main", n, db}` | `MS` `fdrs` frames (positions = v/65536, `wire = linear/100` exact — `FADER_CURVE_2026-07-15.md` §method), converted to dB via table inverse → driver emits `channelFaderChanged(ch, dB)` (`MixerProtocol.h:104-124`) |
-| `ev.param` | `{path, value}` (real units) | console-originated discrete changes — **with own-write suppression**: the console echoes our discrete writes ~15-20 ms later (`PRESONUS_GROUND_TRUTH` §4); forwarding our own echo re-creates the #42 loop shape (`FEATURE_TEST_PLAN` §"THE TRAP"). Suppress by (key,value,time) memory of our writes, exactly as that section prescribes |
-| `ev.meters` | `{ch:[f32×32]}` at the subscribed rate | §6 |
-| `ev.console` | `{state:"up"\|"down"\|"connecting"}` | bridge↔console link state — drives the driver's two-hop `ConnectionState` |
-| `pong` | `{}` | liveness |
-
-This event layer is the same work as shim issue #48 (unsolicited push), built once in
-the bridge and reusable for a future X32-side `/xremote` push — the pivot does not
-orphan #48, it funds it.
-
----
+| pan | **−1.0 .. +1.0**, centre `0.0` (`src/core/Position.h:34`) | *Not* the X32 ±100 the shim converts. Reusing the shim's formula maps hard-left to ≈centre — silent, and looks almost right. `shim:docs/DECISIONS.md` D-012. |
+| delay | seconds, and **only sent when > 0** (`src/core/PlaybackEngine.cpp:580`) | "no delay" is silence, not zero. |
+| levels | dB everywhere (`src/core/LevelDb.h:5-8`) | the contract that motivates the driver. |
 
 ## 5. Connection lifecycle, liveness, reconnect
 
@@ -384,7 +369,7 @@ orphan #48, it funds it.
   console bytes. When Option B arrives, the same file becomes the contract that makes
   the C++ UCNET re-implementation checkable against everything this repo proved —
   that file is B's insurance policy and should be built now, while the facts are warm.
-- Positive controls, per `FEATURE_TEST_PLAN.md` §5b: every new probe/test must
+- Positive controls, per `shim:docs/LESSONS.md` §5b: every new probe/test must
   demonstrate it *can* fail (feed it a known-wrong value first). Test values must
   discriminate (never probe a curve at its fixed point — the eq-Q 0.5 lesson).
 
@@ -400,12 +385,12 @@ orphan #48, it funds it.
 6. Fader dB accuracy: park OpenMix faders at printed marks via cues, read the surface.
 
 **Dark stage, full-rig (before any show use):**
-- The `FEATURE_TEST_PLAN.md` show file, rebuilt in OpenMix: 8 cues, DCA moves,
+- The `shim:docs/LESSONS.md` show file, rebuilt in OpenMix: 8 cues, DCA moves,
   offsets, profiles-equivalent (Fat Channel cues), meters live.
 - Kill-drill: SIGKILL the bridge mid-cue → console freezes at last state (verify),
   OpenMix reports lost, bridge restart → auto-reconnect → next cue fires.
 - Soak: 2 h idle with meters streaming, zero disconnects (the 30 s soak of Phase 1 is
-  not enough — `X32_PROTOCOL_NOTES.md` §"deliberately not verified").
+  not enough — `shim:docs/PROTOCOL.md` part 1 §"deliberately not verified").
 
 ---
 
@@ -447,14 +432,14 @@ Realistic calendar for a working OpenMix-drives-a-rehearsal build (through task 
 (clean rewrites; `CLAUDE.md` gained a doc-freshness rule naming this failure).
 Retained here as the record of what was wrong:
 
-- `docs/ROADMAP.md` "Status" section is stale (router.ts is not Phase-1 stubs; Phase 2
+- the shim's Gitea issues "Status" section is stale (router.ts is not Phase-1 stubs; Phase 2
   is substantially wired). Update or delete the section.
-- `docs/X32_PROTOCOL_NOTES.md` keepalive (8000 ms) and connect handshake
+- `shim:docs/PROTOCOL.md` part 1 keepalive (8000 ms) and connect handshake
   (`/xinfo`-only) are wrong against OpenMix v1.0.7 (4500 ms; `/info`+`/xinfo`,
   `X32Protocol.h:135`, `X32Protocol.cpp:227-232`). Shim-impacting either way — fix
   regardless of this project.
 - `docs/ARCHITECTURE.md` "Still open: grp/dca SET is not bridged" is stale
   (implemented, `dcaBridge.ts:195-225`).
-- `X32_PROTOCOL_NOTES.md` §"The DCA mismatch" still says PreSonus "has no equivalent
+- `shim:docs/PROTOCOL.md` part 1 §"The DCA mismatch" still says PreSonus "has no equivalent
   first-class abstraction" — superseded by the Filter DCA Group findings it predates
   (`ARCHITECTURE.md` §"The DCA problem — SOLVED"). Update the stale paragraph.
