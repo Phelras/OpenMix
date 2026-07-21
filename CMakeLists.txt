@@ -393,7 +393,7 @@ if(APPLE)
     # file ... but is currently enabled"), so skip the PCH for them
     set_source_files_properties(src/app/AutoUpdaterSparkle.mm src/app/MoveToApplications.mm
         PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
-    target_compile_options(${PROJECT_NAME} PRIVATE -F${sparkle_SOURCE_DIR})
+    target_compile_options(${PROJECT_NAME} PRIVATE "-F${sparkle_SOURCE_DIR}")
     target_link_libraries(${PROJECT_NAME} PRIVATE "-F${sparkle_SOURCE_DIR}" "-framework Sparkle"
         "-framework AppKit")
     configure_file(${CMAKE_SOURCE_DIR}/packaging/Info.plist.in
