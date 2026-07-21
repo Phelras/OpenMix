@@ -82,6 +82,13 @@ struct MixerCapabilities {
     bool supportsDCAMute = true;
     bool supportsDCAFader = true;
 
+    // true if the console can be queried for its live DCA assignments, backing
+    // the DCA panel's "Sync from Mixer". This used to be inferred from
+    // `protocol`, which coupled a driver capability to its transport: a driver
+    // that can answer DCA queries over a non-OSC transport had no way to say so.
+    // Declaring it per-console keeps that decision with the driver that knows.
+    bool supportsDcaSync = true;
+
     // EQ capabilities
     int eqBandsPerChannel = 0; // 0 = no EQ, 4 or 6 typical
     bool supportsChannelEQ = false;

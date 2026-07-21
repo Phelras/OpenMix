@@ -721,8 +721,9 @@ void DCAMappingPanel::syncFromMixer() {
 
     const MixerCapabilities& caps = mixer->capabilities();
 
-    // only OSC (X32/M32/WING) & loopback support DCA queries
-    if (caps.protocol != ProtocolType::OscUdp && caps.protocol != ProtocolType::Internal) {
+    // whether the console can be queried for its DCA assignments is a driver
+    // capability, not a property of its transport
+    if (!caps.supportsDcaSync) {
         QMessageBox::information(
             m_app->mainWindow(), tr("Sync from Mixer"),
             tr("DCA assignment sync is not supported for %1.").arg(caps.displayName));

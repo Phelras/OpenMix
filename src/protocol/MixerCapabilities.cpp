@@ -71,6 +71,9 @@ MixerCapabilities MixerCapabilities::forConsole(ConsoleType type) {
     case ConsoleType::SQ5:
         caps.manufacturer = Manufacturer::AllenHeath;
         caps.protocol = ProtocolType::MidiTcp;
+        // Sync from Mixer is unavailable: this driver has no DCA-query path.
+        // Preserves the behaviour of the former `protocol` check exactly.
+        caps.supportsDcaSync = false;
         caps.displayName = "Allen & Heath SQ-5";
         caps.protocolId = "sq5";
         caps.defaultPort = 51325;
@@ -91,6 +94,9 @@ MixerCapabilities MixerCapabilities::forConsole(ConsoleType type) {
     case ConsoleType::SQ6:
         caps.manufacturer = Manufacturer::AllenHeath;
         caps.protocol = ProtocolType::MidiTcp;
+        // Sync from Mixer is unavailable: this driver has no DCA-query path.
+        // Preserves the behaviour of the former `protocol` check exactly.
+        caps.supportsDcaSync = false;
         caps.displayName = "Allen & Heath SQ-6";
         caps.protocolId = "sq6";
         caps.defaultPort = 51325;
@@ -111,6 +117,9 @@ MixerCapabilities MixerCapabilities::forConsole(ConsoleType type) {
     case ConsoleType::SQ7:
         caps.manufacturer = Manufacturer::AllenHeath;
         caps.protocol = ProtocolType::MidiTcp;
+        // Sync from Mixer is unavailable: this driver has no DCA-query path.
+        // Preserves the behaviour of the former `protocol` check exactly.
+        caps.supportsDcaSync = false;
         caps.displayName = "Allen & Heath SQ-7";
         caps.protocolId = "sq7";
         caps.defaultPort = 51325;
@@ -138,6 +147,9 @@ MixerCapabilities MixerCapabilities::forConsole(ConsoleType type) {
     case ConsoleType::Qu32:
         caps.manufacturer = Manufacturer::AllenHeath;
         caps.protocol = ProtocolType::MidiTcp;
+        // Sync from Mixer is unavailable: this driver has no DCA-query path.
+        // Preserves the behaviour of the former `protocol` check exactly.
+        caps.supportsDcaSync = false;
         caps.defaultPort = 51325;
         caps.dcaCount = 4;
         caps.inputChannels = 32;
@@ -167,6 +179,9 @@ MixerCapabilities MixerCapabilities::forConsole(ConsoleType type) {
     case ConsoleType::GLD80:
         caps.manufacturer = Manufacturer::AllenHeath;
         caps.protocol = ProtocolType::MidiTcp;
+        // Sync from Mixer is unavailable: this driver has no DCA-query path.
+        // Preserves the behaviour of the former `protocol` check exactly.
+        caps.supportsDcaSync = false;
         caps.displayName = "Allen & Heath GLD-80";
         caps.protocolId = "gld80";
         caps.defaultPort = 51325;
@@ -187,6 +202,9 @@ MixerCapabilities MixerCapabilities::forConsole(ConsoleType type) {
     case ConsoleType::GLD112:
         caps.manufacturer = Manufacturer::AllenHeath;
         caps.protocol = ProtocolType::MidiTcp;
+        // Sync from Mixer is unavailable: this driver has no DCA-query path.
+        // Preserves the behaviour of the former `protocol` check exactly.
+        caps.supportsDcaSync = false;
         caps.displayName = "Allen & Heath GLD-112";
         caps.protocolId = "gld112";
         caps.defaultPort = 51325;
@@ -207,6 +225,9 @@ MixerCapabilities MixerCapabilities::forConsole(ConsoleType type) {
     case ConsoleType::Avantis:
         caps.manufacturer = Manufacturer::AllenHeath;
         caps.protocol = ProtocolType::BinaryTcp;
+        // Sync from Mixer is unavailable: this driver has no DCA-query path.
+        // Preserves the behaviour of the former `protocol` check exactly.
+        caps.supportsDcaSync = false;
         caps.displayName = "Allen & Heath Avantis";
         caps.protocolId = "avantis";
         caps.defaultPort = 51321;
@@ -227,6 +248,9 @@ MixerCapabilities MixerCapabilities::forConsole(ConsoleType type) {
     case ConsoleType::DLive:
         caps.manufacturer = Manufacturer::AllenHeath;
         caps.protocol = ProtocolType::BinaryTcp;
+        // Sync from Mixer is unavailable: this driver has no DCA-query path.
+        // Preserves the behaviour of the former `protocol` check exactly.
+        caps.supportsDcaSync = false;
         caps.displayName = "Allen & Heath dLive";
         caps.protocolId = "dlive";
         caps.defaultPort = 51321;
