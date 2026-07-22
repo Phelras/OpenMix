@@ -227,7 +227,15 @@ void PresonusProtocol::requestParameter(const QString& path) {
 }
 
 void PresonusProtocol::requestParameterAsync(const QString& path, ParameterCallback callback) {
-    // THIS IS THE PATH "Sync from Mixer" ACTUALLY USES. DCAMappingPanel builds
+    // THIS IS THE PATH "Sync from Mixer" ACTUALLY USES.
+    //
+    // /bus/NN/grp/dca is answered by the bridge with unsupported_path, so this
+    // calls back with success=false for buses. VERIFIED SAFE by reading
+    // DCAMappingPanel rather than assuming: it invokes processCompletedSync()
+    // UNCONDITIONALLY, outside its `if (success)`, so a failed read still
+    // decrements the pending counter and the sync finishes - a bus simply
+    // contributes no mask, which is the honest answer while bus membership has
+    // no confirmed PreSonus field. It does NOT abort the whole sync. DCAMappingPanel builds
     // raw zero-padded OSC strings itself and dispatches them here; it does NOT
     // call readChannelDcaMask. Answering only that accessor would leave the
     // button reading the console's live layout as nothing, past the gate patch.
