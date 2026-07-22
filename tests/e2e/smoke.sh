@@ -283,6 +283,12 @@ expect_wire "eq/eqq3" 0.4747603 0.0005 "EQ band 3 Q 0.5 [discriminates skew from
 expect_wire "comp/threshold" 0.5714286 0.0005 "comp threshold -24 dB"
 # comp ratio 4:1 => 1 - 1/4
 expect_wire "comp/ratio" 0.75 0.0005 "comp ratio 4:1"
+# attack/release: skew curves with a `mid`, the hardest conversions in the block
+# and the ones a presence check cannot pin. Derived from the firmware ranges in
+# SECONDS (attack 0.0002..0.15 mid 0.02; release 0.0025..0.9 mid 0.15). A
+# transposed pair would read 0.15936 and 0.92631 - far outside tolerance.
+expect_wire "comp/attack" 0.3929601 0.0005 "comp attack 10 ms"
+expect_wire "comp/release" 0.4582088 0.0005 "comp release 120 ms"
 # hpf 80 Hz through log 24..1000 => ln(80/24)/ln(41.667)
 expect_wire "filter/hpf" 0.3228068 0.0005 "HPF 80 Hz"
 
