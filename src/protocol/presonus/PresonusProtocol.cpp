@@ -1,5 +1,6 @@
 #include "PresonusProtocol.h"
 
+#include <QJsonArray>
 #include <QRegularExpression>
 #include <QtGlobal>
 
@@ -85,6 +86,28 @@ PresonusProtocol::PresonusProtocol(const MixerCapabilities& caps, QObject* paren
                          if (cb)
                              cb(path, v.toVariant(), true);
                      });
+
+    // ev.meters -> channelMeter, which the core's ChannelMonitor consumes for
+    // dead-mic detection. DISPLAY-ONLY by nature: these values reach a UI and a
+    // monitor and cannot move a fader. The bridge's full-scale and slot mapping
+    // are both still provisional (#18) and it logs that at startup; nothing on
+    // this side compensates for either, because guessing a correction would
+    // make the eventual calibration harder to interpret, not easier.
+    QObject::connect(&m_session, &BridgeSession::frameReceived, this,
+                     [this](const QJsonObject& frame) {
+                         if (frame.value(QString::fromLatin1(omb::field::kOp)).toString() !=
+                             QLatin1String(omb::kOpEvMeters))
+                             return;
+                         const QJsonArray levels =
+                             frame.value(QString::fromLatin1(omb::field::kLevels)).toArray();
+                         for (int i = 0; i < levels.size(); ++i) {
+                             // index 0 = channel 1, matching the bridge's
+                             // (assumed) slot mapping. One place to change if
+                             // calibration says otherwise - and it is the
+                             // bridge, not here.
+                             emit channelMeter(i + 1, static_cast<float>(levels.at(i).toDouble()));
+                         }
+                     });
 }
 
 PresonusProtocol::~PresonusProtocol() {
@@ -169,8 +192,16 @@ void PresonusProtocol::updateState() {
         emit connectionStatusChanged(m_status);
     if (m_state != before) {
         emit connectionStateChanged(m_state);
-        if (m_state == ConnectionState::Connected)
+        if (m_state == ConnectionState::Connected) {
+            // Subscribe once the console link is genuinely up. Re-sent on every
+            // reconnect, because the bridge holds no per-client state across
+            // one.
+            QJsonObject sub;
+            sub[QString::fromLatin1(omb::field::kRateMs)] = omb::kMeterDefaultRateMs;
+            m_session.sendRequest(QString::fromLatin1(omb::kOpMetersSub), sub,
+                                  QStringLiteral("meters.sub"));
             emit connected();
+        }
     }
 }
 
@@ -262,7 +293,15 @@ void PresonusProtocol::recallSnapshot(const Cue&) {
 }
 
 void PresonusProtocol::recallScene(int sceneNumber) {
-    logStub("recallScene", QString::number(sceneNumber));
+    // The index -> (project, scene) map is VENUE CONFIG and lives bridge-side.
+    // This side sends only the index; if the bridge has no mapping it answers
+    // with an error naming the index rather than guessing a scene, and that
+    // refusal surfaces through connectionError. Recall is a routing action - a
+    // wrong scene re-patches a live desk - so a refusal is the right outcome
+    // and a silent no-op would be the worst one.
+    QJsonObject f;
+    f[QString::fromLatin1(omb::field::kIndex)] = sceneNumber;
+    sendSemantic(omb::kOpSceneRecall, f, QStringLiteral("scene %1").arg(sceneNumber));
 }
 
 void PresonusProtocol::setChannelFaderDb(int channel, double level) {

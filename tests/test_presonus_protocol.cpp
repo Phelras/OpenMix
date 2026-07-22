@@ -2,6 +2,7 @@
 #include "protocol/presonus/PresonusProtocol.h"
 #include "protocol/presonus/omb_protocol.generated.h"
 
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTcpServer>
@@ -564,11 +565,73 @@ class TestPresonusProtocol : public QObject {
         // point.
         driver.setChannelPreamp(1, 30.0);
         driver.setBusDcaMask(1, 0x3);
-        driver.recallScene(4);
         QTest::qWait(150);
 
         QCOMPARE(bridge.framesOf(omb::kOpChGain).size(), 0);
-        QCOMPARE(bridge.framesOf(omb::kOpSceneRecall).size(), 0);
+        QCOMPARE(bridge.framesOf(omb::kOpDcaFader).size(), 0);
+    }
+
+    // WOULD FAIL IF: the driver resolved scene indices itself. The index ->
+    // (project, scene) map is VENUE CONFIG and lives bridge-side; this side
+    // sends only the integer. A driver that carried a map would be a second
+    // place to configure a show.
+    void sceneRecall_sendsBareIndex() {
+        StubBridge bridge;
+        QVERIFY(bridge.listen());
+        bridge.announceConsoleUp = true;
+        bridge.ackRequests = true;
+
+        PresonusProtocol driver(MixerCapabilities::forProtocolId("studiolive-32sx"));
+        QVERIFY(driver.connect(QStringLiteral("127.0.0.1"), bridge.port()));
+        QTRY_COMPARE(driver.connectionState(), ConnectionState::Connected);
+        bridge.clearFrames();
+
+        driver.recallScene(4);
+        QTRY_COMPARE(bridge.framesOf(omb::kOpSceneRecall).size(), 1);
+        QCOMPARE(bridge.framesOf(omb::kOpSceneRecall)
+                     .first()
+                     .value(QString::fromLatin1(omb::field::kIndex))
+                     .toInt(),
+                 4);
+    }
+
+    // Metering: subscribe on connect, and turn ev.meters into channelMeter.
+    //
+    // WOULD FAIL IF: the driver never subscribed (no meters at all, and the
+    // core's dead-mic detection silently stops working), or if it mis-indexed
+    // the array. Index 0 is channel 1; an off-by-one here would attribute every
+    // level to the wrong strip, which looks plausible and is wrong everywhere.
+    void meters_subscribeOnConnectAndReemit() {
+        StubBridge bridge;
+        QVERIFY(bridge.listen());
+        bridge.announceConsoleUp = true;
+        bridge.ackRequests = true;
+
+        PresonusProtocol driver(MixerCapabilities::forProtocolId("studiolive-32sx"));
+        QSignalSpy meterSpy(&driver, &MixerProtocol::channelMeter);
+        QVERIFY(driver.connect(QStringLiteral("127.0.0.1"), bridge.port()));
+        QTRY_COMPARE(driver.connectionState(), ConnectionState::Connected);
+
+        // It subscribes itself - the core never calls a "start meters" method.
+        QTRY_COMPARE(bridge.framesOf(omb::kOpMetersSub).size(), 1);
+        QCOMPARE(bridge.framesOf(omb::kOpMetersSub)
+                     .first()
+                     .value(QString::fromLatin1(omb::field::kRateMs))
+                     .toInt(),
+                 omb::kMeterDefaultRateMs);
+
+        QJsonObject ev;
+        ev[QString::fromLatin1(omb::field::kOp)] = QString::fromLatin1(omb::kOpEvMeters);
+        ev[QString::fromLatin1(omb::field::kLevels)] = QJsonArray{0.0, 0.25, 0.5};
+        bridge.sendFrame(ev);
+
+        QTRY_COMPARE(meterSpy.count(), 3);
+        // index 0 -> channel 1, exact values, not "some meters arrived".
+        QCOMPARE(meterSpy.at(0).at(0).toInt(), 1);
+        QCOMPARE(meterSpy.at(1).at(0).toInt(), 2);
+        QCOMPARE(meterSpy.at(1).at(1).toFloat(), 0.25f);
+        QCOMPARE(meterSpy.at(2).at(0).toInt(), 3);
+        QCOMPARE(meterSpy.at(2).at(1).toFloat(), 0.5f);
     }
 
     // The four Fat Channel setters, real units on the wire.

@@ -139,6 +139,11 @@ int main(int argc, char** argv) {
         // absence of both at the console.
         driver.setChannelPreamp(channel, 30.0);
 
+        // Scene recall. The bridge is started with SCENE_MAP mapping index 7;
+        // index 99 is deliberately unmapped and must be REFUSED, not guessed.
+        driver.recallScene(7);
+        QTimer::singleShot(600, &app, [&] { driver.recallScene(99); });
+
         // Deliberately NOT sent: dca.fader. The bridge answers it
         // not_implemented because filtergroup volume has no established dB
         // law, and the driver does not fabricate a frame that is refused every
@@ -146,9 +151,15 @@ int main(int argc, char** argv) {
 
         // Give the bridge time to write to the console and answer. Any error
         // reply lands on connectionError above and fails the run.
-        QTimer::singleShot(2200, &app, [&] {
-            if (!firstError.isEmpty())
+        QTimer::singleShot(2600, &app, [&] {
+            // One error is EXPECTED and required: scene index 99 is unmapped
+            // and the bridge must refuse it. Anything else is a failure.
+            if (!firstError.isEmpty() && !firstError.contains(QLatin1String("scene.recall")))
                 exitCode = 4;
+            if (firstError.isEmpty()) {
+                std::fprintf(stderr, "expected a refusal for the unmapped scene index, got none\n");
+                exitCode = 5;
+            }
             app.quit();
         });
     });

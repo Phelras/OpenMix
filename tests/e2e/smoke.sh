@@ -146,7 +146,9 @@ kill -0 "$MOCK_PID" 2>/dev/null || fail "mock console died on startup"
 # the arrangement a show runs.
 (
   cd "$SHIM_DIR" &&
-  PRESONUS_HOST=127.0.0.1 OMB_PORT="$OMB_PORT" npx tsx src/index.ts
+  PRESONUS_HOST=127.0.0.1 OMB_PORT="$OMB_PORT" \
+  SCENE_MAP="7=01.Majestic.proj/07.ActTwo.scn" \
+  npx tsx src/index.ts
 ) > "$BRIDGE_LOG" 2>&1 &
 BRIDGE_PID=$!
 
@@ -309,10 +311,47 @@ echo "$NEW" | grep -qE "line/ch${CHANNEL}/(preampgain|digitalgain)" \
   && fail "a gain write reached the console - ch.gain is DISPUTED (D-010) and must write neither target"
 echo "ok: no preampgain/digitalgain write (ch.gain correctly refused)"
 
+# --- 8. SCENE RECALL: the mapped index lands, the unmapped one is REFUSED ----
+# The index -> (project, scene) map is VENUE CONFIG (#15/#16), passed to the
+# bridge above as SCENE_MAP. Index 7 is mapped; 99 deliberately is not.
+echo "$NEW" | grep -q "JM RestorePreset presets/proj/01.Majestic.proj/07.ActTwo.scn" \
+  || fail "console did not receive the mapped scene recall (index 7 -> 01.Majestic.proj/07.ActTwo.scn)"
+echo "ok: scene index 7 recalled 01.Majestic.proj/07.ActTwo.scn on the console"
+
+# An UNMAPPED index must produce NO recall at all. Guessing a scene, or silently
+# no-op'ing, are both worse than refusing: recall is a routing action and a
+# wrong one re-patches a live desk mid-show.
+if [ "$(echo "$NEW" | grep -c "JM RestorePreset")" != "1" ]; then
+  fail "expected exactly ONE recall (the mapped one); an unmapped index must not reach the console:
+$(echo "$NEW" | grep "JM RestorePreset")"
+fi
+echo "ok: unmapped scene index 99 produced NO console recall (refused, not guessed)"
+grep -q "scene.recall index 99 has no mapping" "$DRIVER_LOG" \
+  || fail "the unmapped index was not refused with an error naming it"
+echo "ok: the refusal names the index and says the map is venue config"
+
+# --- 9. METERING ------------------------------------------------------------
+# Display-only, and both full scale and slot mapping are still provisional
+# (#18) - so this asserts the STREAM EXISTS and is subscribed, not that any
+# particular value is correct. Asserting a level would be asserting a number
+# nobody has calibrated.
+grep -q "OMB meter stream started" "$BRIDGE_LOG" \
+  || fail "the driver never subscribed to metering (bridge saw no meters.sub)"
+echo "ok: driver subscribed to metering on connect"
+grep -q "metering: full scale and slot mapping are BOTH PROVISIONAL" "$BRIDGE_LOG" \
+  || fail "the bridge did not log the metering caveats at startup"
+echo "ok: bridge logged the provisional full-scale/slot-mapping caveats"
+
 # No error frames anywhere: a driver/server disagreement would surface as a
 # refusal rather than a wrong value, and that must fail the run too.
-grep -qi "refused\|not_implemented\|bad_field\|out_of_range" "$DRIVER_LOG" \
-  && fail "driver reported a refusal - see $DRIVER_LOG"
+# ...except the scene.recall refusal, which is required above.
+if grep -qi "refused\|not_implemented\|bad_field\|out_of_range" "$DRIVER_LOG" &&
+   ! grep -q "scene.recall index 99" "$DRIVER_LOG"; then
+  fail "driver reported an UNEXPECTED refusal - see $DRIVER_LOG"
+fi
+if grep -vi "scene.recall index 99" "$DRIVER_LOG" | grep -qi "not_implemented\|bad_field"; then
+  fail "driver reported an unexpected not_implemented/bad_field - see $DRIVER_LOG"
+fi
 
 echo ""
 echo "PASS: driver -> bridge -> console round trip, all three setters landed"
