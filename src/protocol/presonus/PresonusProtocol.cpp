@@ -1,5 +1,6 @@
 #include "PresonusProtocol.h"
 
+#include <QRegularExpression>
 #include <QtGlobal>
 
 namespace OpenMix {
@@ -36,7 +37,13 @@ PresonusProtocol::PresonusProtocol(const MixerCapabilities& caps, QObject* paren
     // Surfaced through connectionError so it reaches the UI's log, not only
     // stderr.
     QObject::connect(&m_session, &BridgeSession::requestFailed, this,
-                     [this](int, const QString& op, const QString& code, const QString& msg) {
+                     [this](int id, const QString& op, const QString& code, const QString& msg) {
+                         // A refused READ must still call its callback, or the
+                         // DCA panel waits forever on an answer that already
+                         // came back as an error.
+                         const auto cb = m_pendingReads.take(id);
+                         if (cb)
+                             cb(QString(), QVariant(), false);
                          emit connectionError(
                              tr("Bridge refused %1: %2 (%3)").arg(op, code, msg));
                      });
@@ -51,6 +58,33 @@ PresonusProtocol::PresonusProtocol(const MixerCapabilities& caps, QObject* paren
     // supportsParameterFeedback() is true and the core will eventually want to
     // know a write landed rather than assuming it.
     QObject::connect(&m_session, &BridgeSession::requestOk, this, [](int, const QString&) {});
+
+    // `value` replies to state.get. This is where the DCA sync panel's answer
+    // arrives, and where the mask cache behind readChannelDcaMask is filled.
+    QObject::connect(&m_session, &BridgeSession::frameReceived, this,
+                     [this](const QJsonObject& frame) {
+                         if (frame.value(QString::fromLatin1(omb::field::kOp)).toString() !=
+                             QLatin1String(omb::kOpValue))
+                             return;
+                         const int id = frame.value(QString::fromLatin1(omb::field::kId)).toInt(-1);
+                         const QString path =
+                             frame.value(QString::fromLatin1(omb::field::kPath)).toString();
+                         const QJsonValue v = frame.value(QString::fromLatin1(omb::field::kValue));
+
+                         // Cache a grp/dca answer so readChannelDcaMask can stop
+                         // saying "unknown" for that channel.
+                         static const QRegularExpression re(
+                             QStringLiteral("^/ch/(\\d{1,2})/grp/dca$"));
+                         const auto m = re.match(path);
+                         if (m.hasMatch() && v.isDouble()) {
+                             m_dcaMask.insert(m.captured(1).toInt(),
+                                              static_cast<quint32>(v.toDouble()));
+                         }
+
+                         const auto cb = m_pendingReads.take(id);
+                         if (cb)
+                             cb(path, v.toVariant(), true);
+                     });
 }
 
 PresonusProtocol::~PresonusProtocol() {
@@ -193,12 +227,26 @@ void PresonusProtocol::requestParameter(const QString& path) {
 }
 
 void PresonusProtocol::requestParameterAsync(const QString& path, ParameterCallback callback) {
-    // Must report failure rather than silently never calling back: the DCA
-    // sync loop builds raw /ch/NN/grp/dca strings and dispatches them through
-    // here, and a callback that never fires would hang that panel forever.
-    logStub("requestParameterAsync", path);
+    // THIS IS THE PATH "Sync from Mixer" ACTUALLY USES. DCAMappingPanel builds
+    // raw zero-padded OSC strings itself and dispatches them here; it does NOT
+    // call readChannelDcaMask. Answering only that accessor would leave the
+    // button reading the console's live layout as nothing, past the gate patch.
+    const int id = m_session.sendRequest(QString::fromLatin1(omb::kOpStateGet),
+                                         [&path] {
+                                             QJsonObject f;
+                                             f[QString::fromLatin1(omb::field::kPath)] = path;
+                                             return f;
+                                         }(),
+                                         path);
+    if (id == 0) {
+        // Never leave a caller waiting on a callback that will not come - that
+        // hangs the panel with no error anywhere.
+        if (callback)
+            callback(path, QVariant(), false);
+        return;
+    }
     if (callback)
-        callback(path, QVariant(), false);
+        m_pendingReads.insert(id, callback);
 }
 
 void PresonusProtocol::recallSnapshot(const Cue&) {
@@ -292,28 +340,74 @@ void PresonusProtocol::setChannelColor(int channel, int color) {
 }
 
 void PresonusProtocol::setDcaMute(int dca, bool muted) {
-    logStub("setDcaMute", QStringLiteral("dca %1 muted=%2").arg(dca).arg(muted));
+    // `muted: true` means silent. The base class would otherwise emit an
+    // X32-flavoured /dca/N/mute raw path (MixerProtocol.cpp:23-31), which means
+    // nothing to this bridge - all three setDca* are overridden for that reason.
+    QJsonObject f;
+    f[QString::fromLatin1(omb::field::kDca)] = dca;
+    f[QString::fromLatin1(omb::field::kMuted)] = muted;
+    sendSemantic(omb::kOpDcaMute, f, QStringLiteral("dca %1 muted=%2").arg(dca).arg(muted));
 }
 
 void PresonusProtocol::setDcaFaderDb(int dca, double level) {
-    logStub("setDcaFaderDb", QStringLiteral("dca %1 = %2 dB").arg(dca).arg(level));
+    // DELIBERATELY NOT SENT. The bridge answers dca.fader with
+    // not_implemented, because filtergroup volume has no established dB law -
+    // the console's `volume` param appears three times with different ranges
+    // and the line-channel fader table does not transfer to a group.
+    //
+    // Fabricating a frame the server rejects on EVERY call would be worse than
+    // this: it would fill the log with refusals, make a real refusal
+    // indistinguishable from the routine one, and dress an open question up as
+    // a working feature. The base-class default is also overridden here so
+    // nothing falls through to an X32 /dca/N/fader path.
+    //
+    // Unblocked by: parking a DCA fader at printed marks and reading the
+    // surface - the FADER_CURVE method, applied to filtergroup volume.
+    logStub("setDcaFaderDb (no dB law for filtergroup volume - open)",
+            QStringLiteral("dca %1 = %2 dB").arg(dca).arg(level));
 }
 
 void PresonusProtocol::setDcaName(int dca, const QString& name) {
-    logStub("setDcaName", QStringLiteral("dca %1 = '%2'").arg(dca).arg(name));
+    // Which console key this lands on (`name`, never `username` - the opposite
+    // of a channel) is a PreSonus fact and stays bridge-side.
+    QJsonObject f;
+    f[QString::fromLatin1(omb::field::kDca)] = dca;
+    f[QString::fromLatin1(omb::field::kName)] = name;
+    sendSemantic(omb::kOpDcaName, f, QStringLiteral("dca %1 = '%2'").arg(dca).arg(name));
 }
 
 void PresonusProtocol::setChannelDcaMask(int channel, quint32 mask) {
-    logStub("setChannelDcaMask",
-            QStringLiteral("ch %1 mask 0x%2").arg(channel).arg(mask, 0, 16));
+    // THE 24-GROUP PATH. Bit d-1 set means member of DCA d, and this carries
+    // all 24 bits - an X32 client can express only 8, and groups 9-24 are
+    // unreachable to it entirely. That gap is the reason this driver exists.
+    //
+    // ABSOLUTE membership, not a delta. The bridge diffs against a
+    // write-through shadow and emits only the changed slots, so re-pushing an
+    // unchanged layout every cue costs nothing on the wire.
+    //
+    // quint32 -> double via qint64 so the JSON number is exact: masks above
+    // 2^31 would otherwise risk a signed round-trip, and a mangled mask reads
+    // as "member of a different set of groups", which is silent and wrong.
+    QJsonObject f;
+    f[QString::fromLatin1(omb::field::kCh)] = channel;
+    f[QString::fromLatin1(omb::field::kMask)] = static_cast<qint64>(mask);
+    sendSemantic(omb::kOpDcaMask, f,
+                 QStringLiteral("ch %1 mask 0x%2").arg(channel).arg(mask, 0, 16));
 }
 
 void PresonusProtocol::setBusDcaMask(int bus, quint32 mask) {
     logStub("setBusDcaMask", QStringLiteral("bus %1 mask 0x%2").arg(bus).arg(mask, 0, 16));
 }
 
-std::optional<quint32> PresonusProtocol::readChannelDcaMask(int) {
-    return std::nullopt;
+std::optional<quint32> PresonusProtocol::readChannelDcaMask(int channel) {
+    // NULLOPT WHEN UNKNOWN, NEVER 0. The caller distinguishes "not yet known"
+    // from "member of nothing", and collapsing them reads as "clear every
+    // membership" - which is how a cue silently drops every actor out of their
+    // DCA. Populated by the state.get replies below; empty until one lands.
+    const auto it = m_dcaMask.constFind(channel);
+    if (it == m_dcaMask.constEnd())
+        return std::nullopt;
+    return *it;
 }
 
 std::optional<quint32> PresonusProtocol::readBusDcaMask(int) {

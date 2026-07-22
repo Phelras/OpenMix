@@ -198,6 +198,56 @@ echo "$NAME_LINE" | grep -q '"SmokeTest"' \
   || fail "ch${CHANNEL} username: expected \"SmokeTest\", got: $NAME_LINE"
 echo "ok: console decoded username SmokeTest"
 
+# --- 5. THE 24-GROUP PROOF ---------------------------------------------------
+# DCA 20 is unreachable by any X32 client: that protocol has 8 DCAs and no
+# bit 19. This assertion is the acceptance test for the entire premise of the
+# native driver -- if it passes, the driver reaches something the shim
+# structurally cannot.
+#
+# Membership lives on the GROUP side: filtergroup/ch{G}/line{N}.
+# claims:filtergroup/chG/lineN|ps.wire->ps.display  [CAP]
+DCA_LINES="$(echo "$NEW" | grep "PV filtergroup/ch20/line${CHANNEL}")"
+[ -n "$DCA_LINES" ] || fail "console saw NO write to filtergroup/ch20/line${CHANNEL} - DCA 20 unreachable"
+
+FIRST_DCA="$(echo "$DCA_LINES" | head -1 | sed 's/.*= *//')"
+[ "$FIRST_DCA" = "1" ] || fail "assign to DCA 20: expected 1.0, console decoded $FIRST_DCA"
+echo "ok: ch${CHANNEL} assigned to DCA 20 - a group NO X32 client can address"
+
+# The shadow diff: assign, re-push the identical mask, then remove. That is
+# exactly THREE writes to this slot... no: exactly TWO. The re-push must emit
+# nothing at all.
+#
+# WOULD FAIL IF: the diff were missing (3 writes - a per-cue flood) or the
+# removal were swallowed because the shadow lagged the console (1 write - the
+# accumulation bug that put two actors on one fader).
+DCA_WRITE_COUNT="$(echo "$DCA_LINES" | wc -l | tr -d ' ')"
+[ "$DCA_WRITE_COUNT" = "2" ] \
+  || fail "expected exactly 2 writes to filtergroup/ch20/line${CHANNEL} (assign, remove; the identical re-push must emit none), saw $DCA_WRITE_COUNT:
+$DCA_LINES"
+echo "ok: re-pushing an unchanged mask emitted zero writes (2 total, not 3)"
+
+LAST_DCA="$(echo "$DCA_LINES" | tail -1 | sed 's/.*= *//')"
+[ "$LAST_DCA" = "0" ] || fail "removal from DCA 20: expected 0.0, console decoded $LAST_DCA (stuck member?)"
+echo "ok: removal from DCA 20 landed as 0 - not a stuck member"
+
+# DCA mute and name, on a group above 8.
+DCA_MUTE="$(echo "$NEW" | grep "PV filtergroup/ch20/mute" | tail -1 | sed 's/.*= *//')"
+[ "$DCA_MUTE" = "1" ] || fail "DCA 20 mute: expected 1, console decoded '${DCA_MUTE}'"
+echo "ok: DCA 20 mute landed"
+
+# `name`, NEVER `username` - filtergroup has no username key at all, so the
+# line-channel pattern would write a nonexistent key and fail SILENTLY.
+echo "$NEW" | grep "PS filtergroup/ch20/name" | grep -q '"HighGroup"' \
+  || fail "DCA 20 name: expected \"HighGroup\" at filtergroup/ch20/name (did it go to username?)"
+echo "ok: DCA 20 name landed at filtergroup/ch20/name"
+
+# dca.fader must NOT have been sent. It has no established dB law and the
+# bridge answers not_implemented; the driver must not fabricate a frame that is
+# refused on every call.
+echo "$NEW" | grep -q "filtergroup/ch20/volume" \
+  && fail "a DCA volume write reached the console - dca.fader has no verified dB law and must not be sent"
+echo "ok: no DCA volume write (dca.fader correctly stayed unsent)"
+
 # No error frames anywhere: a driver/server disagreement would surface as a
 # refusal rather than a wrong value, and that must fail the run too.
 grep -qi "refused\|not_implemented\|bad_field\|out_of_range" "$DRIVER_LOG" \

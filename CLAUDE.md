@@ -48,10 +48,10 @@ have cost real time:
 - **Declaring a new `ProtocolType` silently disables DCA sync.**
   `DCAMappingPanel.cpp:725` gates "Sync from Mixer" on
   `protocol == OscUdp || Internal` and otherwise shows a polite dialog. That is
-  the feature the driver exists to deliver, failing as a message box. Patch the
-  gate to a capability flag — and ship that as a **standalone upstream PR** first
-  (it stands on its own for DM7/SD7 users, and cheaply tests whether the
-  maintainer responds at all).
+  the feature the driver exists to deliver, failing as a message box. **Done** in
+  `aa9cd1a` (gate on `MixerCapabilities::supportsDcaSync`). It is a clean upstream
+  candidate — kept local for now, parked in `docs/presonus/UPSTREAM_PRS.md`
+  against the day we choose to engage the maintainer (D-002).
 - **That sync path builds raw zero-padded OSC strings** (`/ch/%1/grp/dca`) and
   dispatches via `requestParameterAsync` — it does **not** call
   `readChannelDcaMask`. So the driver's raw-path escape hatch must recognise

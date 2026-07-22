@@ -121,6 +121,16 @@ class PresonusProtocol : public MixerProtocol {
     ConnectionState m_state = ConnectionState::Disconnected;
     QString m_status = QStringLiteral("Disconnected");
     QHash<QString, QVariant> m_cache;
+
+    // Channel -> DCA membership bitmask, populated by state.get replies.
+    // ABSENT means unknown; readChannelDcaMask returns nullopt for a channel
+    // that is not in here, never 0.
+    QHash<int, quint32> m_dcaMask;
+
+    // In-flight requestParameterAsync callbacks, keyed by OMB request id, so a
+    // `value` reply can be handed to the caller that asked for it. The DCA
+    // sync panel dispatches through this path and waits on the callback.
+    QHash<int, ParameterCallback> m_pendingReads;
 };
 
 } // namespace OpenMix

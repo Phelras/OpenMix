@@ -560,15 +560,168 @@ class TestPresonusProtocol : public QObject {
 
         driver.setChannelPreamp(1, 30.0);
         driver.setChannelEqOn(1, true);
-        driver.setDcaFaderDb(1, 0.0);
-        driver.setChannelDcaMask(1, 0x5);
+        driver.setChannelHpf(1, true, 80.0);
         QTest::qWait(150);
 
         QCOMPARE(bridge.framesOf(omb::kOpChGain).size(), 0);
         QCOMPARE(bridge.framesOf(omb::kOpChEqOn).size(), 0);
-        QCOMPARE(bridge.framesOf(omb::kOpDcaFader).size(), 0);
-        QCOMPARE(bridge.framesOf(omb::kOpDcaMask).size(), 0);
+        QCOMPARE(bridge.framesOf(omb::kOpChHpf).size(), 0);
     }
+
+    // dca.fader IS THE ONE DCA OP THAT MUST STAY SILENT, and this is the
+    // assertion that keeps it that way.
+    //
+    // filtergroup volume has no established dB law -- the console's `volume`
+    // param appears three times with different ranges and the line-channel
+    // fader table does not transfer to a group. The bridge answers dca.fader
+    // with not_implemented, so a frame here would be refused on EVERY call.
+    //
+    // WOULD FAIL IF: someone "completed" the DCA surface by wiring the fader
+    // alongside mask/mute/name. That would fill the log with routine refusals,
+    // make a REAL refusal indistinguishable from the background noise, and
+    // dress an open question up as a working feature -- which is how the gain
+    // trap got in twice.
+    void dcaFader_sendsNothingWhileTheLawIsUnknown() {
+        StubBridge bridge;
+        QVERIFY(bridge.listen());
+        bridge.announceConsoleUp = true;
+        bridge.ackRequests = true;
+
+        PresonusProtocol driver(MixerCapabilities::forProtocolId("studiolive-32sx"));
+        QVERIFY(driver.connect(QStringLiteral("127.0.0.1"), bridge.port()));
+        QTRY_COMPARE(driver.connectionState(), ConnectionState::Connected);
+        bridge.clearFrames();
+
+        driver.setDcaFaderDb(1, 0.0);
+        driver.setDcaFaderDb(20, -6.0);
+        QTest::qWait(150);
+        QCOMPARE(bridge.framesOf(omb::kOpDcaFader).size(), 0);
+    }
+
+    // THE 24-GROUP PROOF, at the frame level. DCA 20 is unreachable by any X32
+    // client -- 8 DCAs, bit 19 does not exist in that protocol -- so this is
+    // the single thing the native driver does that the shim cannot.
+    //
+    // WOULD FAIL IF: the mask were truncated to 8 bits anywhere on this side,
+    // or sent as a signed value that mangled the high bits. Both would look
+    // like "member of a different set of groups", which is silent and wrong.
+    void dcaMask_carriesAllTwentyFourBits() {
+        StubBridge bridge;
+        QVERIFY(bridge.listen());
+        bridge.announceConsoleUp = true;
+        bridge.ackRequests = true;
+
+        PresonusProtocol driver(MixerCapabilities::forProtocolId("studiolive-32sx"));
+        QVERIFY(driver.connect(QStringLiteral("127.0.0.1"), bridge.port()));
+        QTRY_COMPARE(driver.connectionState(), ConnectionState::Connected);
+        bridge.clearFrames();
+
+        // bit 19 = DCA 20. Nothing in the X32 protocol can express this.
+        driver.setChannelDcaMask(7, 1u << 19);
+        QTRY_COMPARE(bridge.framesOf(omb::kOpDcaMask).size(), 1);
+        QJsonObject f = bridge.framesOf(omb::kOpDcaMask).first();
+        QCOMPARE(f.value(QString::fromLatin1(omb::field::kCh)).toInt(), 7);
+        QCOMPARE(static_cast<quint32>(
+                     f.value(QString::fromLatin1(omb::field::kMask)).toDouble()),
+                 1u << 19);
+
+        // And the full 24-bit width survives, top bit included.
+        bridge.clearFrames();
+        driver.setChannelDcaMask(7, 0xFFFFFFu);
+        QTRY_COMPARE(bridge.framesOf(omb::kOpDcaMask).size(), 1);
+        QCOMPARE(static_cast<quint32>(bridge.framesOf(omb::kOpDcaMask)
+                                          .first()
+                                          .value(QString::fromLatin1(omb::field::kMask))
+                                          .toDouble()),
+                 0xFFFFFFu);
+    }
+
+    // WOULD FAIL IF: the setDca* overrides were dropped and the base class
+    // fired instead -- its defaults emit X32-flavoured /dca/N/... RAW paths
+    // (MixerProtocol.cpp:23-31), which this bridge does not map, so the DCA
+    // would silently never move.
+    void dcaMuteAndName_sendTheirOwnOps() {
+        StubBridge bridge;
+        QVERIFY(bridge.listen());
+        bridge.announceConsoleUp = true;
+        bridge.ackRequests = true;
+
+        PresonusProtocol driver(MixerCapabilities::forProtocolId("studiolive-32sx"));
+        QVERIFY(driver.connect(QStringLiteral("127.0.0.1"), bridge.port()));
+        QTRY_COMPARE(driver.connectionState(), ConnectionState::Connected);
+        bridge.clearFrames();
+
+        driver.setDcaMute(20, true);
+        QTRY_COMPARE(bridge.framesOf(omb::kOpDcaMute).size(), 1);
+        QJsonObject m = bridge.framesOf(omb::kOpDcaMute).first();
+        QCOMPARE(m.value(QString::fromLatin1(omb::field::kDca)).toInt(), 20);
+        QVERIFY(m.value(QString::fromLatin1(omb::field::kMuted)).isBool());
+        QCOMPARE(m.value(QString::fromLatin1(omb::field::kMuted)).toBool(), true);
+
+        bridge.clearFrames();
+        driver.setDcaName(20, QStringLiteral("Ensemble"));
+        QTRY_COMPARE(bridge.framesOf(omb::kOpDcaName).size(), 1);
+        QJsonObject n = bridge.framesOf(omb::kOpDcaName).first();
+        QCOMPARE(n.value(QString::fromLatin1(omb::field::kDca)).toInt(), 20);
+        QCOMPARE(n.value(QString::fromLatin1(omb::field::kName)).toString(),
+                 QStringLiteral("Ensemble"));
+
+        // No raw /dca/... path escaped alongside them.
+        QCOMPARE(bridge.framesOf(omb::kOpRawSet).size(), 0);
+    }
+
+    // readChannelDcaMask must say UNKNOWN until something tells it otherwise,
+    // and the sync path must actually populate it.
+    //
+    // WOULD FAIL IF: nullopt were collapsed to 0. The caller distinguishes
+    // "not yet known" from "member of nothing"; conflating them reads as
+    // "clear every membership" and drops every actor out of their DCA.
+    void dcaMaskRead_isNulloptUntilAnswered() {
+        StubBridge bridge;
+        QVERIFY(bridge.listen());
+        bridge.announceConsoleUp = true;
+
+        PresonusProtocol driver(MixerCapabilities::forProtocolId("studiolive-32sx"));
+        QVERIFY(driver.connect(QStringLiteral("127.0.0.1"), bridge.port()));
+        QTRY_COMPARE(driver.connectionState(), ConnectionState::Connected);
+
+        const std::optional<quint32> before = driver.readChannelDcaMask(7);
+        QVERIFY(!before.has_value());
+        QVERIFY(before != std::optional<quint32>(0u));
+
+        // The panel's real path: a raw /ch/NN/grp/dca GET through
+        // requestParameterAsync, answered with a `value` frame.
+        bridge.clearFrames();
+        bool called = false;
+        QVariant got;
+        driver.requestParameterAsync(QStringLiteral("/ch/07/grp/dca"),
+                                     [&](const QString&, const QVariant& v, bool okFlag) {
+                                         called = true;
+                                         if (okFlag)
+                                             got = v;
+                                     });
+        QTRY_COMPARE(bridge.framesOf(omb::kOpStateGet).size(), 1);
+        const int reqId = bridge.framesOf(omb::kOpStateGet)
+                              .first()
+                              .value(QString::fromLatin1(omb::field::kId))
+                              .toInt();
+
+        QJsonObject val;
+        val[QString::fromLatin1(omb::field::kOp)] = QString::fromLatin1(omb::kOpValue);
+        val[QString::fromLatin1(omb::field::kId)] = reqId;
+        val[QString::fromLatin1(omb::field::kPath)] = QStringLiteral("/ch/07/grp/dca");
+        val[QString::fromLatin1(omb::field::kValue)] = static_cast<qint64>(1u << 19);
+        bridge.sendFrame(val);
+
+        QTRY_VERIFY(called);
+        QCOMPARE(got.toUInt(), 1u << 19);
+
+        const std::optional<quint32> after = driver.readChannelDcaMask(7);
+        QVERIFY(after.has_value());
+        QCOMPARE(*after, 1u << 19); // DCA 20, read back through the panel's path
+    }
+
+
 
     // A SETTER BEFORE CONNECT. Documented decision: reject and log, never
     // queue -- a queued fader move replayed at an arbitrary later moment moves

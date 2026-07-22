@@ -89,9 +89,36 @@ int main(int argc, char** argv) {
         driver.setChannelMute(channel, true);
         driver.setChannelName(channel, QStringLiteral("SmokeTest"));
 
+        // THE 24-GROUP PROOF. Bit 19 = DCA 20, which no X32 client can address
+        // at all: the X32 protocol has 8 DCAs and there is no bit 19 in it.
+        // This is the one thing the native driver does that the shim cannot,
+        // so it is the acceptance test for the whole project premise.
+        driver.setChannelDcaMask(channel, 1u << 19);
+        driver.setDcaMute(20, true);
+        driver.setDcaName(20, QStringLiteral("HighGroup"));
+
+        // Re-push the IDENTICAL mask. The bridge diffs against its shadow, so
+        // this must emit ZERO further writes -- both cue systems re-push the
+        // full layout every cue, and the alternative is a per-cue flood.
+        QTimer::singleShot(400, &app, [&, channel] {
+            driver.setChannelDcaMask(channel, 1u << 19);
+
+            // Then REMOVE the channel from the group. The slot must go to 0,
+            // not stay stuck -- a swallowed removal is the accumulation bug
+            // that put two actors on one fader.
+            QTimer::singleShot(400, &app, [&, channel] {
+                driver.setChannelDcaMask(channel, 0u);
+            });
+        });
+
+        // Deliberately NOT sent: dca.fader. The bridge answers it
+        // not_implemented because filtergroup volume has no established dB
+        // law, and the driver does not fabricate a frame that is refused every
+        // time. smoke.sh asserts no refusal appears in this run.
+
         // Give the bridge time to write to the console and answer. Any error
         // reply lands on connectionError above and fails the run.
-        QTimer::singleShot(1200, &app, [&] {
+        QTimer::singleShot(2200, &app, [&] {
             if (!firstError.isEmpty())
                 exitCode = 4;
             app.quit();
