@@ -248,6 +248,61 @@ echo "$NEW" | grep -q "filtergroup/ch20/volume" \
   && fail "a DCA volume write reached the console - dca.fader has no verified dB law and must not be sent"
 echo "ok: no DCA volume write (dca.fader correctly stayed unsent)"
 
+# --- 6. FAT CHANNEL: exact firmware-wire values ------------------------------
+# Every expected value below is derived INDEPENDENTLY from the firmware-declared
+# range and curve family, not by running the bridge's converter - a value
+# computed with the code under test agrees with itself by construction
+# (LESSONS §5). And these are read off what the MOCK CONSOLE decoded, not a
+# driver read-back: the console does not echo these writes, so a read-back would
+# assert on stale state and pass for free.
+expect_wire() { # key, expected, tolerance, label
+  local line val
+  line="$(echo "$NEW" | grep "PV line/ch${CHANNEL}/$1" | tail -1)"
+  [ -n "$line" ] || fail "console saw no write to line/ch${CHANNEL}/$1 ($4)"
+  val="$(echo "$line" | sed 's/.*= *//')"
+  awk -v v="$val" -v e="$2" -v t="$3" 'BEGIN { exit !(v > e-t && v < e+t) }' \
+    || fail "$4: expected wire ~$2, console decoded $val"
+  echo "ok: $4 -> wire $val (expected ~$2)"
+}
+
+# eq gain -6 dB through linear -15..15  => (-6+15)/30
+expect_wire "eq/eqgain2" 0.3 0.0005 "EQ band 2 gain -6 dB"
+# eq freq 2500 Hz through log 36..18000 => ln(2500/36)/ln(500)
+expect_wire "eq/eqfreq2" 0.6823483 0.0005 "EQ band 2 freq 2500 Hz"
+# eq Q 4.873 through the firmware skew (1/k = 4.307429 from mid 0.6).
+# THE HARDWARE ANCHOR: claims:line/chN/eq/eqqB records ps.wire 0.8442 -> 4.873
+# [FW], and an operator read 4.87 off the surface at that wire.
+expect_wire "eq/eqq2" 0.8441944 0.0005 "EQ band 2 Q 4.873 [CAP-anchored]"
+# ...and a Q that DISCRIMINATES. The anchor above cannot: at Q 4.873 the
+# firmware skew and the old piecewise-log differ by 0.0003, inside tolerance -
+# a negative control that swapped the curves passed it. At Q 0.5 they differ by
+# 0.125 (skew 0.47476 vs log 0.34949). LESSONS §4: never probe a curve at its
+# fixed point.
+expect_wire "eq/eqq3" 0.4747603 0.0005 "EQ band 3 Q 0.5 [discriminates skew from log]"
+# comp threshold -24 dB through linear -56..0 => 32/56
+expect_wire "comp/threshold" 0.5714286 0.0005 "comp threshold -24 dB"
+# comp ratio 4:1 => 1 - 1/4
+expect_wire "comp/ratio" 0.75 0.0005 "comp ratio 4:1"
+# hpf 80 Hz through log 24..1000 => ln(80/24)/ln(41.667)
+expect_wire "filter/hpf" 0.3228068 0.0005 "HPF 80 Hz"
+
+echo "$NEW" | grep -q "PV line/ch${CHANNEL}/eq/eqallon" || fail "console saw no eq.eqallon write"
+echo "ok: EQ section enable landed"
+
+# --- 7. THE TWO THAT MUST NOT REACH THE CONSOLE ------------------------------
+# comp makeup: the console's makeup domain has never been calibrated and makeup
+# MOVES LEVEL. claims:line/chN/comp/gain is open.
+echo "$NEW" | grep -q "line/ch${CHANNEL}/comp/gain" \
+  && fail "a comp makeup write reached the console - its dB domain is uncalibrated and it moves level"
+echo "ok: no comp makeup write (uncalibrated, correctly dropped)"
+
+# ch.gain: the trim -> digitalgain/preampgain dispute, reopened as D-010 and
+# waiting on an ears test. Writing EITHER is how +10.1 dB of trim once became
+# 60 dB of gain on four live mics.
+echo "$NEW" | grep -qE "line/ch${CHANNEL}/(preampgain|digitalgain)" \
+  && fail "a gain write reached the console - ch.gain is DISPUTED (D-010) and must write neither target"
+echo "ok: no preampgain/digitalgain write (ch.gain correctly refused)"
+
 # No error frames anywhere: a driver/server disagreement would surface as a
 # refusal rather than a wrong value, and that must fail the run too.
 grep -qi "refused\|not_implemented\|bad_field\|out_of_range" "$DRIVER_LOG" \

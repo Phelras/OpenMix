@@ -1,7 +1,8 @@
 // VENDORED from the shim repo - DO NOT EDIT.
-//   source:    shim:data/omb_schema.json  (schema 1.1)
+//   source:    shim:data/omb_schema.json  (schema 1.2)
 //   generator: shim:scripts/gen-omb.mjs
-//   vendored:  2026-07-21 (re-vendor: schema 1.0 -> 1.1, adds not_implemented)
+//   vendored:  2026-07-21 (re-vendor: 1.1 -> 1.2; makeupDb and eq band `on`
+//              become OPTIONAL - the bridge cannot apply either, see their notes)
 //
 // Regenerate in the shim, copy here. Fork builds standalone (D-007).
 
@@ -13,7 +14,7 @@
 // Hand edits are overwritten and will fail the generated-files test.
 //
 // Protocol: OMB — OpenMix <-> Bridge protocol
-// Schema version: 1.1
+// Schema version: 1.2
 // Source: data/omb_schema.json
 // Generator: scripts/gen-omb.mjs
 //
@@ -35,8 +36,8 @@
 #include <cstdint>
 
 #define OMB_PROTO_MAJOR 1
-#define OMB_PROTO_MINOR 1
-#define OMB_SCHEMA_VERSION "1.1"
+#define OMB_PROTO_MINOR 2
+#define OMB_SCHEMA_VERSION "1.2"
 
 namespace omb {
 
@@ -58,7 +59,7 @@ constexpr int kProtoMajor = 1;
 
 // Minor mismatch is tolerated. A higher minor may send ops the peer does not
 // know; the peer answers `unknown_op` and both continue. [omb]
-constexpr int kProtoMinor = 1;
+constexpr int kProtoMinor = 2;
 
 // SYMMETRIC by design. Both sides ping. This is deliberately unlike the X32's
 // one-directional 24 s rule, where OpenMix silently dropped us because only IT
@@ -614,9 +615,16 @@ constexpr Range kRangeChDynAttackMs{0.0, 120.0};
 constexpr Range kRangeChDynReleaseMs{5.0, 4000.0};
 
 // unit: dB · cite: claims:/ch/NN/dyn/mgain|x32.wire->x32.real
-// Sender range is solid. The PreSonus makeup domain has never been calibrated
-// (src/bridge/fatChannelBridge.ts:302-308) — a bridge-side gap below this
-// boundary, not a protocol one.
+// OPTIONAL as of 1.2, and the bridge does NOT apply it. The sender range is
+// solid; the PreSonus makeup domain has never been calibrated - the X32
+// front-end maps it onto an ASSUMED 0..24 dB (fatChannelBridge.ts:303-310 says
+// so outright). Makeup MOVES LEVEL, so a wrong one is audible on a live
+// channel, unlike a wrong band type which is only a different shape. A driver
+// with no verified target should omit it rather than have the bridge silently
+// ignore a value the client believes landed; a client that sends it anyway
+// gets a logged warning, not silence. Everything else in the block applies
+// independently, which is why this is dropped rather than the whole op
+// refused.
 constexpr Range kRangeChDynMakeupDb{0.0, 24.0};
 
 // unit: index · cite: constant:DCA_GROUPS

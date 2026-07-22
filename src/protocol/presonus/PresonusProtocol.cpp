@@ -294,41 +294,100 @@ void PresonusProtocol::setChannelMute(int channel, bool muted) {
 }
 
 void PresonusProtocol::setChannelPreamp(int channel, double gainDb) {
-    logStub("setChannelPreamp", QStringLiteral("ch %1 = %2 dB").arg(channel).arg(gainDb));
+    // DELIBERATELY NOT SENT. ch.gain is not_implemented server-side: whether an
+    // X32-style trim should land on the console's `digitalgain` or its
+    // `preampgain` is DISPUTED and reopened (shim D-010), waiting on an ears
+    // test. Those are different concepts - one is a +/-20 dB digital trim, the
+    // other the 0..60 dB analog mic preamp - and choosing wrong is how "+10.1 dB
+    // of trim" became 60 dB of gain on four live microphones.
+    //
+    // Sending a frame the server rejects on every call would fill the log with
+    // routine refusals and make a real one indistinguishable. Same reasoning as
+    // setDcaFaderDb.
+    logStub("setChannelPreamp (ch.gain disputed - D-010, awaiting an ears test)",
+            QStringLiteral("ch %1 = %2 dB").arg(channel).arg(gainDb));
 }
 
 void PresonusProtocol::setChannelHpf(int channel, bool on, double freqHz) {
-    logStub("setChannelHpf",
-            QStringLiteral("ch %1 on=%2 %3 Hz").arg(channel).arg(on).arg(freqHz));
+    // Hz crosses unconverted; the bridge owns the log taper. `on:false` is
+    // carried as a flag rather than a magic frequency - the console models
+    // "off" as the bottom of the sweep, but that is a PreSonus fact and stays
+    // on the far side.
+    QJsonObject f;
+    f[QString::fromLatin1(omb::field::kCh)] = channel;
+    f[QString::fromLatin1(omb::field::kOn)] = on;
+    f[QString::fromLatin1(omb::field::kFreqHz)] = freqHz;
+    sendSemantic(omb::kOpChHpf, f,
+                 QStringLiteral("ch %1 on=%2 %3 Hz").arg(channel).arg(on).arg(freqHz));
 }
 
 void PresonusProtocol::setChannelEqOn(int channel, bool on) {
-    logStub("setChannelEqOn", QStringLiteral("ch %1 on=%2").arg(channel).arg(on));
+    QJsonObject f;
+    f[QString::fromLatin1(omb::field::kCh)] = channel;
+    f[QString::fromLatin1(omb::field::kOn)] = on;
+    sendSemantic(omb::kOpChEqOn, f, QStringLiteral("ch %1 eq on=%2").arg(channel).arg(on));
 }
 
 void PresonusProtocol::setChannelEqBand(int channel, int band, bool on, int type, double freqHz,
                                         double gainDb, double q) {
-    logStub("setChannelEqBand", QStringLiteral("ch %1 band %2 on=%3 type=%4 %5 Hz %6 dB Q%7")
-                                    .arg(channel)
-                                    .arg(band)
-                                    .arg(on)
-                                    .arg(type)
-                                    .arg(freqHz)
-                                    .arg(gainDb)
-                                    .arg(q));
+    // Hz, dB and Q cross UNCONVERTED. The bridge owns the firmware curves -
+    // the log freq sweep, the linear gain, and the skewed Q whose shape was
+    // confirmed against the surface. This side holds none of them.
+    QJsonObject f;
+    f[QString::fromLatin1(omb::field::kCh)] = channel;
+    f[QString::fromLatin1(omb::field::kBand)] = band;
+    f[QString::fromLatin1(omb::field::kOn)] = on;
+    f[QString::fromLatin1(omb::field::kType)] = type;
+    f[QString::fromLatin1(omb::field::kFreqHz)] = freqHz;
+    f[QString::fromLatin1(omb::field::kGainDb)] = gainDb;
+    f[QString::fromLatin1(omb::field::kQ)] = q;
+    // `on` IS sent, even though no confirmed PreSonus per-band bypass key
+    // exists. The bridge refuses `on:false` rather than applying the other
+    // fields around it, because ignoring a bypass would leave the band ACTIVE
+    // with the cue's settings. Passing it through is what lets the bridge make
+    // that call; dropping it here would silently turn every bypass into a
+    // boost.
+    sendSemantic(omb::kOpChEqBand, f,
+                 QStringLiteral("ch %1 band %2 on=%3 %4 Hz %5 dB Q%6")
+                     .arg(channel).arg(band).arg(on).arg(freqHz).arg(gainDb).arg(q));
 }
 
 void PresonusProtocol::setChannelDynamics(int channel, bool on, double thresholdDb, double ratio,
                                           double attackMs, double releaseMs, double makeupDb) {
-    logStub("setChannelDynamics",
-            QStringLiteral("ch %1 on=%2 thr=%3 dB ratio=%4 att=%5 ms rel=%6 ms makeup=%7 dB")
-                .arg(channel)
-                .arg(on)
-                .arg(thresholdDb)
-                .arg(ratio)
-                .arg(attackMs)
-                .arg(releaseMs)
-                .arg(makeupDb));
+    // dB, ratio and ms cross unconverted; the bridge owns the skew curves.
+    QJsonObject f;
+    f[QString::fromLatin1(omb::field::kCh)] = channel;
+    f[QString::fromLatin1(omb::field::kOn)] = on;
+    f[QString::fromLatin1(omb::field::kThresholdDb)] = thresholdDb;
+    f[QString::fromLatin1(omb::field::kRatio)] = ratio;
+    f[QString::fromLatin1(omb::field::kAttackMs)] = attackMs;
+    f[QString::fromLatin1(omb::field::kReleaseMs)] = releaseMs;
+
+    // makeupDb IS DELIBERATELY OMITTED - it is optional as of schema 1.2.
+    //
+    // The console's makeup domain has never been calibrated: the X32 front-end
+    // maps it onto an ASSUMED 0..24 dB and says so in its own comment. Makeup
+    // MOVES LEVEL, so a wrong one is audible on a live channel - unlike a wrong
+    // band type, which is only a different shape.
+    //
+    // Omitting it beats sending it: the bridge would drop it either way, but a
+    // frame that carries a value nobody applies invites the reading that it
+    // landed. The rest of the block is firmware-confirmed and applies on its
+    // own, which is why the compressor is still worth sending.
+    if (makeupDb != 0.0) {
+        static bool warned = false;
+        if (!warned) {
+            warned = true;
+            qWarning("PreSonus: ch.dyn makeup (%.1f dB) not sent - the console's makeup domain "
+                     "is uncalibrated (shim claims:line/chN/comp/gain, open). Threshold, ratio, "
+                     "attack and release were applied.",
+                     makeupDb);
+        }
+    }
+
+    sendSemantic(omb::kOpChDyn, f,
+                 QStringLiteral("ch %1 on=%2 thr=%3 dB ratio=%4 att=%5 ms rel=%6 ms")
+                     .arg(channel).arg(on).arg(thresholdDb).arg(ratio).arg(attackMs).arg(releaseMs));
 }
 
 void PresonusProtocol::setChannelName(int channel, const QString& name) {

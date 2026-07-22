@@ -111,6 +111,34 @@ int main(int argc, char** argv) {
             });
         });
 
+        // --- Fat Channel: EQ band 2, the compressor, and the HPF ----------
+        //
+        // Q 4.873 is chosen because it is the CAP anchor: the shim's claims
+        // table records ps.wire 0.8442 -> 4.873 [FW], and an operator read 4.87
+        // off the console surface at that wire value. So the number smoke.sh
+        // asserts at the far end traces to a hardware reading, not to our own
+        // arithmetic.
+        //
+        // None of these are fixed points of a wrong conversion: -6 dB of EQ
+        // gain, 2500 Hz, Q 4.873 and -24 dB of threshold all land on distinct
+        // wire values, so a driver that normalised anything would be visible.
+        driver.setChannelEqBand(channel, 2, true, 0, 2500.0, -6.0, 4.873);
+        // A SECOND Q, on band 3, that actually discriminates the curve family.
+        // At Q 4.873 the firmware skew and the old piecewise-log differ by
+        // 0.0003 - they effectively cross there, so that value ties to the
+        // console reading but cannot tell the two curves apart. At Q 0.5 they
+        // differ by 0.125. Both assertions are needed; neither replaces the
+        // other.
+        driver.setChannelEqBand(channel, 3, true, 0, 1000.0, 0.0, 0.5);
+        driver.setChannelEqOn(channel, true);
+        driver.setChannelDynamics(channel, true, -24.0, 4.0, 10.0, 120.0, /*makeup=*/6.0);
+        driver.setChannelHpf(channel, true, 80.0);
+
+        // MUST PRODUCE NO CONSOLE WRITE: ch.gain is disputed (D-010, awaiting
+        // an ears test) and comp makeup is uncalibrated. smoke.sh asserts the
+        // absence of both at the console.
+        driver.setChannelPreamp(channel, 30.0);
+
         // Deliberately NOT sent: dca.fader. The bridge answers it
         // not_implemented because filtergroup volume has no established dB
         // law, and the driver does not fabricate a frame that is refused every

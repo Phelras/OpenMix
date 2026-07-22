@@ -558,15 +558,102 @@ class TestPresonusProtocol : public QObject {
         QTRY_COMPARE(driver.connectionState(), ConnectionState::Connected);
         bridge.clearFrames();
 
+        // ch.gain is the DISPUTED one (shim D-010, awaiting an ears test):
+        // whether an X32-style trim lands on `digitalgain` or `preampgain` is
+        // unsettled, and those are different concepts. Sending nothing is the
+        // point.
         driver.setChannelPreamp(1, 30.0);
-        driver.setChannelEqOn(1, true);
-        driver.setChannelHpf(1, true, 80.0);
+        driver.setBusDcaMask(1, 0x3);
+        driver.recallScene(4);
         QTest::qWait(150);
 
         QCOMPARE(bridge.framesOf(omb::kOpChGain).size(), 0);
-        QCOMPARE(bridge.framesOf(omb::kOpChEqOn).size(), 0);
-        QCOMPARE(bridge.framesOf(omb::kOpChHpf).size(), 0);
+        QCOMPARE(bridge.framesOf(omb::kOpSceneRecall).size(), 0);
     }
+
+    // The four Fat Channel setters, real units on the wire.
+    //
+    // WOULD FAIL IF: the driver converted anything. -6 dB of EQ gain as a 0..1
+    // value is ~0.3; 2500 Hz through the console's log sweep is ~0.68; Q 4.16
+    // through the skew is ~0.25. Every one of those is a plausible-looking
+    // number here and every one is wrong - the curves belong to the bridge.
+    void fatChannelSetters_sendRealUnits() {
+        StubBridge bridge;
+        QVERIFY(bridge.listen());
+        bridge.announceConsoleUp = true;
+        bridge.ackRequests = true;
+
+        PresonusProtocol driver(MixerCapabilities::forProtocolId("studiolive-32sx"));
+        QVERIFY(driver.connect(QStringLiteral("127.0.0.1"), bridge.port()));
+        QTRY_COMPARE(driver.connectionState(), ConnectionState::Connected);
+        bridge.clearFrames();
+
+        driver.setChannelEqBand(9, 2, true, 3, 2500.0, -6.0, 4.16);
+        QTRY_COMPARE(bridge.framesOf(omb::kOpChEqBand).size(), 1);
+        QJsonObject b = bridge.framesOf(omb::kOpChEqBand).first();
+        QCOMPARE(b.value(QString::fromLatin1(omb::field::kCh)).toInt(), 9);
+        QCOMPARE(b.value(QString::fromLatin1(omb::field::kBand)).toInt(), 2);
+        QCOMPARE(b.value(QString::fromLatin1(omb::field::kFreqHz)).toDouble(), 2500.0);
+        QCOMPARE(b.value(QString::fromLatin1(omb::field::kGainDb)).toDouble(), -6.0);
+        QCOMPARE(b.value(QString::fromLatin1(omb::field::kQ)).toDouble(), 4.16);
+        QCOMPARE(b.value(QString::fromLatin1(omb::field::kType)).toInt(), 3);
+        // `on` must be CARRIED, not dropped. The bridge refuses on:false rather
+        // than applying freq/gain/q around it; dropping it here would silently
+        // turn every bypass into a boost.
+        QVERIFY(b.value(QString::fromLatin1(omb::field::kOn)).isBool());
+        QCOMPARE(b.value(QString::fromLatin1(omb::field::kOn)).toBool(), true);
+
+        bridge.clearFrames();
+        driver.setChannelEqOn(9, false);
+        QTRY_COMPARE(bridge.framesOf(omb::kOpChEqOn).size(), 1);
+        QCOMPARE(bridge.framesOf(omb::kOpChEqOn).first()
+                     .value(QString::fromLatin1(omb::field::kOn)).toBool(), false);
+
+        bridge.clearFrames();
+        driver.setChannelHpf(9, true, 80.0);
+        QTRY_COMPARE(bridge.framesOf(omb::kOpChHpf).size(), 1);
+        QJsonObject h = bridge.framesOf(omb::kOpChHpf).first();
+        QCOMPARE(h.value(QString::fromLatin1(omb::field::kFreqHz)).toDouble(), 80.0);
+        QCOMPARE(h.value(QString::fromLatin1(omb::field::kOn)).toBool(), true);
+    }
+
+    // MAKEUP MUST NOT BE ON THE WIRE.
+    //
+    // The console's makeup domain has never been calibrated - the X32 side maps
+    // it onto an ASSUMED 0..24 dB and says so in its own comment. Makeup MOVES
+    // LEVEL, so a wrong one is audible on a live channel, unlike a wrong band
+    // type which is only a different shape.
+    //
+    // WOULD FAIL IF: someone "completed" the dyn block by adding makeupDb.
+    // The bridge would drop it either way, but a frame carrying a value nobody
+    // applies invites the reading that it landed.
+    void dynSetter_sendsEverythingExceptMakeup() {
+        StubBridge bridge;
+        QVERIFY(bridge.listen());
+        bridge.announceConsoleUp = true;
+        bridge.ackRequests = true;
+
+        PresonusProtocol driver(MixerCapabilities::forProtocolId("studiolive-32sx"));
+        QVERIFY(driver.connect(QStringLiteral("127.0.0.1"), bridge.port()));
+        QTRY_COMPARE(driver.connectionState(), ConnectionState::Connected);
+        bridge.clearFrames();
+
+        driver.setChannelDynamics(9, true, -24.0, 4.0, 10.0, 120.0, /*makeupDb=*/6.0);
+        QTRY_COMPARE(bridge.framesOf(omb::kOpChDyn).size(), 1);
+        QJsonObject d = bridge.framesOf(omb::kOpChDyn).first();
+        QCOMPARE(d.value(QString::fromLatin1(omb::field::kCh)).toInt(), 9);
+        QCOMPARE(d.value(QString::fromLatin1(omb::field::kOn)).toBool(), true);
+        QCOMPARE(d.value(QString::fromLatin1(omb::field::kThresholdDb)).toDouble(), -24.0);
+        QCOMPARE(d.value(QString::fromLatin1(omb::field::kRatio)).toDouble(), 4.0);
+        QCOMPARE(d.value(QString::fromLatin1(omb::field::kAttackMs)).toDouble(), 10.0);
+        QCOMPARE(d.value(QString::fromLatin1(omb::field::kReleaseMs)).toDouble(), 120.0);
+
+        // The whole point of this slot.
+        QVERIFY2(!d.contains(QString::fromLatin1(omb::field::kMakeupDb)),
+                 "makeupDb must not be sent - the console's makeup domain is uncalibrated");
+    }
+
+
 
     // dca.fader IS THE ONE DCA OP THAT MUST STAY SILENT, and this is the
     // assertion that keeps it that way.
@@ -815,7 +902,7 @@ class TestPresonusProtocol : public QObject {
     // frame as well.
     void generatedHeader_isTheSingleSourceOfConstants() {
         QCOMPARE(OMB_PROTO_MAJOR, 1);
-        QCOMPARE(QString::fromLatin1(OMB_SCHEMA_VERSION), QStringLiteral("1.1"));
+        QCOMPARE(QString::fromLatin1(OMB_SCHEMA_VERSION), QStringLiteral("1.2"));
         QCOMPARE(omb::kDefaultPort, 10099);
         QCOMPARE(omb::kDcaGroups, 24);
         QCOMPARE(omb::kInputChannels, 32);
